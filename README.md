@@ -1,5 +1,7 @@
 # Codex Bridge
 
+[English](README.en.md) · **Русский**
+
 Плагин [ZCode](https://zcode.ai), который поручает Codex планирование, ревью и исполнение кода. Работает через установленный Codex CLI и ваш вход в ChatGPT — ключи OpenAI API не нужны.
 
 > A ZCode plugin that delegates planning, code review, execution and a review-plus-fix loop to Codex CLI through your ChatGPT login (no API keys). Ships a live session panel, editable model defaults and four subagents that run Codex work in the background.
