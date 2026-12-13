@@ -12,9 +12,9 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 - **Four subagents** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` run long work in the background and return a finished report; the reviewer checks every finding against the code.
 - **Quota-free summaries** — `codex_status`, `codex_usage`, `codex_defaults` and the panel talk to Codex through `app-server` and never spend plan windows.
 
-![The Codex Bridge panel: plan quota, model defaults, session jobs](docs/screenshots/panel-light.png)
+![The Codex Bridge panel in ZCode: plan quota, model defaults, session jobs](docs/screenshots/panel.png)
 
-*The panel on the demo stand (fake data): plan quota with timers, model pickers, jobs of every state.*
+*The panel next to a session (ZCode dark theme): plan quota with timers, model and effort pickers with their source, a command hint.*
 
 ## Install
 
