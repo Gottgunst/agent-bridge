@@ -169,6 +169,21 @@ async function standIn(argv) {
     process.exitCode = 1;
     return;
   }
+  if (prompt.includes("FAKE:sandbox")) {
+    // The way Codex dies when the Windows sandbox cannot grant itself write access: a failed command,
+    // the provisioning failure on stderr, and no final message.
+    emit({
+      type: "item.started",
+      item: { id: "item_0", type: "command_execution", command: 'powershell -Command "Set-Content NOTES.md Notes"', status: "in_progress" },
+    });
+    emit({
+      type: "item.completed",
+      item: { id: "item_0", type: "command_execution", command: 'powershell -Command "Set-Content NOTES.md Notes"', exitCode: 1, status: "failed" },
+    });
+    err("windows sandbox failed: helper_unknown_error: setup refresh had errors");
+    process.exitCode = 1;
+    return;
+  }
   if (prompt.includes("FAKE:slow")) {
     // Runs until it is stopped, finishing a command every few seconds.
     const commands = ["rg -n \"quota\" server", "Get-Content server/panel.mjs", "git diff --stat", "npm test"];

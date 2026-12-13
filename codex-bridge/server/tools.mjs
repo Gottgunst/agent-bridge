@@ -538,6 +538,7 @@ function startJob(spec) {
     threadId: null,
     commands: 0,
     activity: null,
+    sandboxBlocked: false,
     message: null,
     usage: null,
     usageBefore: null,
@@ -620,6 +621,7 @@ async function perform(job, launch, outputFile) {
   if (job.cancelWanted) run.cancel();
   const outcome = await run;
   job.stderr = outcome.stderr;
+  if (WINDOWS_SANDBOX_FAILURE.test(outcome.stderr)) job.sandboxBlocked = true;
   if (outcome.cancelRequested) return "cancelled";
   if (outcome.timedOut) {
     job.error = `Codex did not finish within ${Math.round(job.timeoutMs / 1000)} s and was stopped.`;
@@ -647,7 +649,26 @@ function commandSummary(command) {
   return shortened(payload);
 }
 
+// On Windows the elevated sandbox grants a write ACE to the directory it works in before every task. A directory
+// (or its .git) owned by another account leaves the grant refused, no write access left, and every change fails
+// while reads keep working. Codex then dies without a final message or reports failed writes, so the bridge
+// watches for these markers to name the cause and the repair itself.
+const WINDOWS_SANDBOX_FAILURE = /helper_unknown_error|setup refresh had errors|windows sandbox failed|Failed to write file/i;
+
+function sandboxNote(job) {
+  const directory = job.spec.cwd;
+  return (
+    "Windows: the Codex sandbox could not grant itself write access to " + directory +
+    ", so changes failed while reads kept working — most likely the directory or its .git is owned by a " +
+    "leftover account or SID from another machine. To repair, run as administrator: " +
+    `takeown /F "${directory}" and takeown /F "${directory}\\.git"` +
+    ", then start the task again. `codex doctor` reports the same failure as sandbox provisioning."
+  );
+}
+
 function observe(job, event) {
+  // Broken commands carry the sandbox failure in their payloads, so the cause is known even when Codex finishes.
+  if (!job.sandboxBlocked && WINDOWS_SANDBOX_FAILURE.test(JSON.stringify(event))) job.sandboxBlocked = true;
   if (event.type === "thread.started") {
     job.threadId = event.thread_id ?? job.threadId;
     if (job.kind === "run" && job.threadId) threadDirectories.set(job.threadId, job.spec.cwd);
@@ -874,10 +895,11 @@ function format(job) {
       : null,
   ].filter(Boolean);
   const changes = job.changes ? `\n\nChanges:\n${describeChanges(job)}` : "";
+  const sandbox = job.sandboxBlocked ? `\n\n${sandboxNote(job)}` : "";
   // Quota is reported once Codex has actually been started; a job refused before that consumed nothing.
   const usage = job.ran ? `\n\n${usageSummary(job.usageBefore, job.usageAfter)}` : "";
   return textResult(
-    `${meta}.${body ? `\n\n${body}` : ""}${changes}${hints.length ? `\n\n${hints.join(" ")}` : ""}${usage}`,
+    `${meta}.${body ? `\n\n${body}` : ""}${changes}${hints.length ? `\n\n${hints.join(" ")}` : ""}${sandbox}${usage}`,
     job.status !== "completed",
     data,
   );

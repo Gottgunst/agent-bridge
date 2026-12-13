@@ -138,6 +138,17 @@ The panel is the `ui/panel.html` page, served by the bridge's server as an MCP r
 - Codex cannot write to the shared `.git` directory from a linked worktree, which is why the bridge commits.
 - A subagent does not make Codex the brain of ZCode: the ZCode model does the reasoning, and Codex only carries out the task it is given, through the bridge.
 
+## When the Windows sandbox refuses to write
+
+Before every execution task the Codex sandbox grants a write ACE on the project directory to its own token. That means changing the directory's ACL, and only the owner may do that. When the project directory or its `.git` is owned by another account — for example, the project was moved from another computer and the owner is a SID that does not exist on this one — the grant fails: reads keep working while every change dies with "Failed to write file". The check: `codex doctor` reports `sandbox provisioning: failed`, details are in `~/.codex/.sandbox/sandbox.*.log`. The bridge recognizes this outcome and names the cause and the repair itself instead of a bare "Codex finished without a final message".
+
+The repair is giving the directory an owner from this machine, as administrator:
+
+```bash
+takeown /F "D:\work\project"
+takeown /F "D:\work\project\.git"
+```
+
 ## Testing without ZCode
 
 `tests/smoke.mjs` is a minimal MCP client that speaks to the server the same protocol ZCode does.
@@ -160,6 +171,7 @@ node tests/panel.mjs            # server: the page as a resource, tool data, job
 node tests/panel-page.mjs       # page: the handshake, theme and language, quota, jobs, actions — on a DOM model under Node
 node tests/panel.mjs --serve 4173   # the same, then the page in a stand-in host: http://127.0.0.1:4173/
 node tests/agents.mjs           # the subagent definitions: read by ZCode's own parser, tools checked against the server
+node tests/sandbox.mjs          # a task the sandbox left without write access: cause and repair in the report
 ```
 
 The `--serve` stand repeats what ZCode's host does: the handshake, the context, the page's security policy and tool calls against the real server. The `theme`, `width`, `locale`, `broken` and `hung` parameters set the theme, the width, the language, a silent host and a failing read; `/stats` counts tool calls, `/close` stops the stand.
