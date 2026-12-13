@@ -1,0 +1,1183 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Bridge</title>
+<style>
+  /* Colours, type and radii come from the host, which passes its own design variables; the fallbacks are for a plain browser. */
+  :root {
+    color-scheme: light;
+    --sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+    --mono: var(--font-mono, ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "Liberation Mono", monospace);
+    --text-xs: var(--font-text-xs-size, 11px);
+    --text-sm: var(--font-text-sm-size, 13px);
+    --text-md: var(--font-text-md-size, 14px);
+    --text-lg: var(--font-text-lg-size, 16px);
+    --medium: var(--font-weight-medium, 500);
+    --semibold: var(--font-weight-semibold, 600);
+    --radius-sm: var(--border-radius-sm, 4px);
+    --radius-md: var(--border-radius-md, 6px);
+    --radius-lg: var(--border-radius-xl, 12px);
+
+    --page: var(--color-background-secondary, #f5f5f5);
+    --surface: var(--color-background-primary, #ffffff);
+    --sunken: var(--color-background-tertiary, #ededed);
+    --ghost: var(--color-background-ghost, #e5e5e5);
+    --ink: var(--color-text-primary, #262626);
+    --ink-2: var(--color-text-secondary, #6b6b6b);
+    --ink-3: var(--color-text-tertiary, #949494);
+    --line: var(--color-border-primary, rgba(10, 10, 10, 0.1));
+    --line-strong: var(--color-border-secondary, rgba(10, 10, 10, 0.22));
+    --ok: var(--color-text-success, #16a34a);
+    --warn: var(--color-text-warning, #a16207);
+    --bad: var(--color-text-danger, #dc2626);
+    --info: var(--color-text-info, #0284c7);
+    --ring: var(--color-ring-primary, #38bdf8);
+  }
+
+  :root[data-theme="dark"] { color-scheme: dark; }
+
+  /* Without the host's variables a dark theme needs a palette of its own. */
+  :root[data-theme="dark"]:not(.host) {
+    --page: #141416;
+    --surface: #1c1c1f;
+    --sunken: #27272b;
+    --ghost: #2e2e33;
+    --ink: #ededed;
+    --ink-2: #a6a6ad;
+    --ink-3: #76767e;
+    --line: rgba(255, 255, 255, 0.1);
+    --line-strong: rgba(255, 255, 255, 0.22);
+    --ok: #4ade80;
+    --warn: #facc15;
+    --bad: #f87171;
+    --info: #7dd3fc;
+    --ring: #7dd3fc;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font: 400 var(--text-md) / 1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    container-type: inline-size;
+  }
+  [hidden] { display: none !important; }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 100vh;
+    padding: 14px;
+  }
+  .grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  @container (min-width: 640px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    padding: 12px 14px;
+    min-width: 0;
+  }
+  .card-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .card-title {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-weight: var(--semibold);
+    letter-spacing: 0.01em;
+  }
+  .muted { color: var(--ink-2); }
+  .faint { color: var(--ink-3); }
+  .small { font-size: var(--text-xs); }
+  .mono { font-family: var(--mono); font-size: 0.93em; }
+  .spacer { flex: 1; }
+
+  .header { display: flex; align-items: center; gap: 10px; }
+  .header-text { min-width: 0; }
+  .header h1 { margin: 0; font-size: var(--text-lg); line-height: 1.3; font-weight: var(--semibold); }
+  .header p { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--ghost); color: var(--ink); }
+  .btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  .btn:disabled { opacity: 0.55; cursor: default; }
+  .btn-danger:hover { color: var(--bad); border-color: var(--bad); }
+  .icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; }
+  .icon-btn.busy svg { animation: spin 0.9s linear infinite; }
+  .btn svg { width: 14px; height: 14px; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    min-width: 0;
+  }
+  .strip-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+  .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+  .strip-ok .dot { background: var(--ok); }
+  .strip-warn { border-color: var(--warn); }
+  .strip-warn .dot { background: var(--warn); }
+  .strip-bad { border-color: var(--bad); }
+  .strip-bad .dot { background: var(--bad); }
+
+  .window { display: grid; gap: 5px; padding: 6px 0; }
+  .window + .window { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 10px; }
+  .window-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .window-head strong { font-size: var(--text-lg); font-weight: var(--semibold); font-variant-numeric: tabular-nums; }
+  .window-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; color: var(--ink-2); font-size: var(--text-xs); }
+  .bar { height: 6px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: inherit; background: var(--info); transition: width 0.4s ease; }
+  .bar[data-level="warn"] i { background: var(--warn); }
+  .bar[data-level="high"] i { background: var(--bad); }
+  .quota-note { margin: 8px 0 0; padding: 7px 10px; border-radius: var(--radius-sm); background: var(--sunken); color: var(--ink-2); font-size: var(--text-sm); }
+  .quota-note.is-bad { color: var(--bad); }
+  .facts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 10px; color: var(--ink-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+
+  .choice { display: grid; grid-template-columns: minmax(78px, auto) minmax(0, 1fr); gap: 2px 12px; padding: 7px 0; }
+  .choice + .choice { border-top: 1px solid var(--line); }
+  .choice-kind { color: var(--ink-2); }
+  .choice-value { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+  .choice-source { grid-column: 2; color: var(--ink-3); font-size: var(--text-xs); }
+  .choice-warn { grid-column: 2; color: var(--warn); font-size: var(--text-xs); }
+  .select {
+    max-width: 100%;
+    padding: 3px 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-sm);
+  }
+  .select:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+  .select:disabled { opacity: 0.55; cursor: default; }
+  .btn-mini {
+    border: 0;
+    padding: 2px 4px;
+    background: none;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+    text-decoration: underline dotted;
+    white-space: nowrap;
+  }
+  .btn-mini:hover { color: var(--ink); }
+  .btn-mini:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; border-radius: var(--radius-sm); }
+  .chip {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    line-height: 18px;
+    white-space: nowrap;
+  }
+
+  .jobs { display: grid; gap: 8px; }
+  .empty { margin: 0; padding: 14px 4px 6px; color: var(--ink-2); }
+  .empty code { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--sunken); color: var(--ink); font-family: var(--mono); font-size: 0.93em; }
+  .job { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); min-width: 0; }
+  .job-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+  .job-title { font-weight: var(--medium); overflow-wrap: anywhere; }
+  .job-meta { color: var(--ink-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .job-meta:empty { display: none; }
+  .job-error { color: var(--bad); }
+  .job-activity {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--ink-2);
+    font-family: var(--mono);
+    font-size: var(--text-xs);
+  }
+  .job-activity [data-f] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .state { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); font-size: var(--text-xs); white-space: nowrap; }
+  .state svg { width: 14px; height: 14px; flex: none; }
+  .state-completed { color: var(--ok); }
+  .state-failed, .state-timeout { color: var(--bad); }
+  .spinner {
+    flex: none; width: 12px; height: 12px; border: 2px solid var(--line-strong); border-top-color: var(--info);
+    border-radius: 50%; animation: spin 0.9s linear infinite;
+  }
+  .result {
+    margin: 0; padding: 10px 12px; max-height: 440px; overflow: auto;
+    border-radius: var(--radius-sm); background: var(--sunken);
+    font: 400 var(--text-sm) / 1.55 var(--sans);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .result-error { color: var(--bad); }
+  @media (prefers-reduced-motion: reduce) { .spinner, .icon-btn.busy svg { animation: none; } .bar i { transition: none; } }
+
+  .notice { display: grid; gap: 8px; justify-items: start; padding: 14px; }
+  .notice p { margin: 0; color: var(--ink-2); }
+  .error-line { margin: 0 0 8px; color: var(--bad); font-size: var(--text-xs); overflow-wrap: anywhere; }
+  footer { margin-top: auto; color: var(--ink-3); font-size: var(--text-xs); text-align: center; }
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="header">
+    <div class="header-text">
+      <h1>Codex Bridge</h1>
+      <p id="subtitle"></p>
+    </div>
+    <span class="spacer"></span>
+    <button class="btn icon-btn" id="refresh" type="button" hidden></button>
+  </header>
+
+  <div class="notice" id="notice" role="status" aria-live="polite"></div>
+
+  <div id="content" hidden>
+    <div id="status"></div>
+
+    <div class="grid">
+      <section class="card" aria-labelledby="quota-title">
+        <div class="card-head">
+          <h2 class="card-title" id="quota-title"></h2>
+          <span class="faint small" id="quota-plan"></span>
+        </div>
+        <div id="quota"></div>
+      </section>
+
+      <section class="card" aria-labelledby="defaults-title">
+        <div class="card-head">
+          <h2 class="card-title" id="defaults-title"></h2>
+        </div>
+        <div id="defaults"></div>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="jobs-title">
+      <div class="card-head">
+        <h2 class="card-title" id="jobs-title"></h2>
+        <span class="faint small" id="jobs-count"></span>
+      </div>
+      <p class="error-line" id="jobs-error" hidden></p>
+      <div class="jobs" id="jobs"></div>
+    </section>
+
+    <footer id="footer"></footer>
+  </div>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const VERSION = "0.9.0";
+  // The protocol revision of MCP Apps that ZCode's host speaks.
+  const PROTOCOL = "2026-01-26";
+  const HANDSHAKE_TIMEOUT_MS = 8000;
+  // How often the panel reads the bridge. Reading costs no model quota.
+  const INTERVALS = { jobs: 15000, jobsActive: 2000, usage: 60000, status: 300000 };
+  const COMMANDS = ["/codex-plan", "/codex-review", "/codex-run"];
+
+  const I18N = {
+    ru: {
+      subtitle: "Codex CLI через подписку ChatGPT",
+      connecting: "Подключение к ZCode…",
+      standalone: "Это страница панели плагина Codex Bridge. Она работает внутри ZCode: откройте её через кнопку панелей рядом с сессией.",
+      handshakeFailed: "ZCode не ответил на подключение. Закройте панель и откройте снова; не поможет — начните новую сессию.",
+      retry: "Повторить",
+      refresh: "Обновить",
+      notFound: "Codex CLI не найден",
+      notLoggedIn: "вход не выполнен — выполните codex login в терминале",
+      quotaTitle: "Квота плана",
+      fiveHour: "5 часов",
+      weekly: "Неделя",
+      fiveHourShort: "5 ч",
+      weeklyShort: "неделя",
+      free: "свободно {percent}%",
+      resetsIn: "сброс через {time}",
+      resetsAt: "в {time}",
+      blocked: "Лимит плана достигнут: Codex не запускает обычные задачи до сброса окна.",
+      spendControl: "Достигнут установленный лимит расходов аккаунта.",
+      resetCredits: "Кредиты сброса: {count}",
+      creditsLeft: "Покупные кредиты: {count}",
+      tokens: "Токены",
+      todayUnreported: "сегодня ещё не отчёт…",
+      tokensToday: "сегодня {today}",
+      tokensWeek: "за 7 дней {week}",
+      tokensLifetime: "всего {total} · рекорд дня {peak}",
+      unavailable: "недоступно",
+      quotaUnavailable: "Квота недоступна: {message}",
+      defaultsTitle: "Модели по умолчанию",
+      plan: "Планирование",
+      review: "Ревью",
+      run: "Исполнение",
+      model: "модель",
+      effort: "усилие",
+      and: "и",
+      fromSettings: "из настроек плагина",
+      fromPanel: "из панели моста",
+      fromConfig: "из конфига Codex",
+      chosenByCodex: "модель и усилие выбирает Codex",
+      modelDefault: "модель Codex",
+      effortDefault: "усилие модели",
+      resetLabel: "сбросить",
+      resetTitle: "Вернуть выбор к настройкам плагина",
+      saving: "Сохраняю…",
+      saveFailed: "Не удалось сохранить: {message}",
+      catalogDown: "Список моделей недоступен: {message}",
+      settingsHint: "Выбор сохраняется для плагина и действует во всех сессиях; «сбросить» возвращает управление настройкам плагина (Settings → Plugins → Codex Bridge).",
+      jobsTitle: "Задания сессии",
+      jobsEmpty: "В этой сессии заданий ещё не было. Попросите агента поручить что-нибудь Codex или используйте {commands}.",
+      queued: "в очереди",
+      running: "выполняется",
+      completed: "готово",
+      failed: "ошибка",
+      cancelled: "остановлено",
+      timeout: "время истекло",
+      starting: "Codex ещё запускается…",
+      stop: "Остановить",
+      stopping: "Останавливаю…",
+      showResult: "Результат",
+      showError: "Подробности",
+      hide: "Свернуть",
+      copy: "Копировать",
+      copied: "Скопировано",
+      copyFailed: "Не удалось скопировать: выделите текст вручную.",
+      commandForms: ["команда", "команды", "команд"],
+      branch: "ветка {branch}",
+      worktree: "рабочее дерево",
+      inPlace: "в каталоге проекта",
+      committed: "закоммичено",
+      uncommitted: "не закоммичено",
+      tokensShort: "{count} ток.",
+      cached: "кэш {percent}%",
+      quotaDelta: "квота: {changes}",
+      loading: "Загрузка…",
+      readFailed: "Не удалось прочитать: {message}",
+      footer: "Обновляется сама и не расходует квоту",
+      units: ["д", "ч", "м"],
+      bigUnits: [[1e9, "млрд"], [1e6, "млн"]],
+    },
+    en: {
+      subtitle: "Codex CLI through your ChatGPT plan",
+      connecting: "Connecting to ZCode…",
+      standalone: "This is the page of the Codex Bridge plugin panel. It works inside ZCode: open it from the panels button next to a session.",
+      handshakeFailed: "ZCode did not answer the connection. Close the panel and open it again; if that does not help, start a new session.",
+      retry: "Try again",
+      refresh: "Refresh",
+      notFound: "Codex CLI was not found",
+      notLoggedIn: "not logged in: run codex login in a terminal",
+      quotaTitle: "Plan quota",
+      fiveHour: "5 hours",
+      weekly: "Weekly",
+      fiveHourShort: "5 h",
+      weeklyShort: "week",
+      free: "{percent}% free",
+      resetsIn: "resets in {time}",
+      resetsAt: "at {time}",
+      blocked: "The plan limit is reached: Codex runs no ordinary tasks until the window resets.",
+      spendControl: "The account's spend limit is reached.",
+      resetCredits: "Reset credits: {count}",
+      creditsLeft: "Purchased credits: {count}",
+      tokens: "Tokens",
+      todayUnreported: "today not reported yet",
+      tokensToday: "today {today}",
+      tokensWeek: "last 7 days {week}",
+      tokensLifetime: "{total} lifetime · busiest day {peak}",
+      unavailable: "unavailable",
+      quotaUnavailable: "Quota is unavailable: {message}",
+      defaultsTitle: "Default models",
+      plan: "Planning",
+      review: "Review",
+      run: "Execution",
+      model: "model",
+      effort: "effort",
+      and: "and",
+      fromSettings: "from the plugin settings",
+      fromPanel: "from the bridge panel",
+      fromConfig: "from the Codex config",
+      chosenByCodex: "model and effort are chosen by Codex",
+      modelDefault: "the Codex model",
+      effortDefault: "the model's effort",
+      resetLabel: "reset",
+      resetTitle: "Hand the choice back to the plugin settings",
+      saving: "Saving…",
+      saveFailed: "Could not save: {message}",
+      catalogDown: "The model list is unavailable: {message}",
+      settingsHint: "A choice is saved for the plugin and applies to every session; “reset” hands control back to the plugin settings (Settings → Plugins → Codex Bridge).",
+      jobsTitle: "Jobs of this session",
+      jobsEmpty: "No Codex jobs in this session yet. Ask the agent to delegate something to Codex or use {commands}.",
+      queued: "queued",
+      running: "running",
+      completed: "done",
+      failed: "failed",
+      cancelled: "stopped",
+      timeout: "timed out",
+      starting: "Codex is starting…",
+      stop: "Stop",
+      stopping: "Stopping…",
+      showResult: "Result",
+      showError: "Details",
+      hide: "Hide",
+      copy: "Copy",
+      copied: "Copied",
+      copyFailed: "Could not copy: select the text by hand.",
+      commandForms: ["command", "commands"],
+      branch: "branch {branch}",
+      worktree: "worktree",
+      inPlace: "in the project directory",
+      committed: "committed",
+      uncommitted: "not committed",
+      tokensShort: "{count} tok.",
+      cached: "cache {percent}%",
+      quotaDelta: "quota: {changes}",
+      loading: "Loading…",
+      readFailed: "Could not read: {message}",
+      footer: "Refreshes by itself and costs no quota",
+      units: ["d", "h", "m"],
+      bigUnits: [[1e9, "B"], [1e6, "M"]],
+    },
+  };
+
+  // --- Language, numbers and time -------------------------------------------------------------------------
+
+  let lang = "en";
+  let locale = "";
+  let numberFormat;
+  let clockFormat;
+
+  function setLocale(next) {
+    const language = String(next ?? "").toLowerCase().startsWith("ru") ? "ru" : "en";
+    if (language === lang && locale) return;
+    lang = language;
+    locale = language === "ru" ? "ru-RU" : "en-US";
+    numberFormat = new Intl.NumberFormat(locale);
+    clockFormat = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" });
+    document.documentElement.lang = language;
+  }
+
+  const t = (key, args = {}) =>
+    String(I18N[lang][key] ?? I18N.en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => args[name] ?? "{" + name + "}");
+
+  const formatNumber = (value) => numberFormat.format(value);
+
+  // Lifetime totals run to billions: "3.4 млрд" reads better than ten digits.
+  function abbreviate(value) {
+    const unit = I18N[lang].bigUnits.find(([size]) => value >= size);
+    return unit ? formatNumber(Number((value / unit[0]).toPrecision(2))) + " " + unit[1] : formatNumber(value);
+  }
+
+  const esc = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+
+  // "42 м", "3 ч 42 м", "2 д 3 ч": minutes are exact enough for a window that resets hours from now,
+  // and whole hours or days need no minutes.
+  function duration(milliseconds) {
+    const [day, hour, minute] = I18N[lang].units;
+    const total = Math.max(0, Math.ceil(milliseconds / 60000));
+    const days = Math.floor(total / 1440);
+    const hours = Math.floor((total % 1440) / 60);
+    const rest = total % 60;
+    return [days && days + " " + day, (days || hours) && hours + " " + hour, (!days && !hours) || rest ? rest + " " + minute : ""]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  // 2:14, and 1:02:03 from an hour on.
+  function elapsedText(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    const pad = (value) => String(value).padStart(2, "0");
+    const clock = pad(Math.floor((total % 3600) / 60)) + ":" + pad(total % 60);
+    return total >= 3600 ? Math.floor(total / 3600) + ":" + clock : clock;
+  }
+
+  // The reset time as a clock time, with the day when it is not today.
+  function dayClock(epochMilliseconds) {
+    const date = new Date(epochMilliseconds);
+    const clock = clockFormat.format(date);
+    const midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+    const days = Math.round((midnight(date) - midnight(new Date())) / 86400000);
+    if (days === 0) return clock;
+    const options = Math.abs(days) < 7 ? { weekday: "short" } : { day: "numeric", month: "short" };
+    return new Intl.DateTimeFormat(locale, options).format(date) + ", " + clock;
+  }
+
+  function commandCount(count) {
+    const forms = I18N[lang].commandForms;
+    if (forms.length === 2) return formatNumber(count) + " " + (count === 1 ? forms[0] : forms[1]);
+    const ten = count % 10;
+    const hundred = count % 100;
+    const form = ten === 1 && hundred !== 11 ? 0 : ten >= 2 && ten <= 4 && (hundred < 12 || hundred > 14) ? 1 : 2;
+    return formatNumber(count) + " " + forms[form];
+  }
+
+  // --- Talking to the host: JSON-RPC 2.0 over postMessage, the way every MCP Apps view does -------------------
+
+  const host = window.parent;
+  const embedded = host !== window;
+  const pending = new Map();
+  const notifications = {};
+  let nextId = 1;
+
+  const send = (message) => host.postMessage(message, "*");
+
+  function request(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      send({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  window.addEventListener("message", (event) => {
+    if (!embedded || event.source !== host) return;
+    const message = event.data;
+    if (!message || typeof message !== "object" || message.jsonrpc !== "2.0") return;
+    // The host may ask whether the view is alive; a view like this one has no other requests to answer.
+    if (message.id !== undefined && typeof message.method === "string") {
+      send(
+        message.method === "ping"
+          ? { jsonrpc: "2.0", id: message.id, result: {} }
+          : { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found: " + message.method } },
+      );
+    } else if (typeof message.method === "string") {
+      notifications[message.method]?.(message.params);
+    } else {
+      const waiter = pending.get(message.id);
+      if (!waiter) return;
+      pending.delete(message.id);
+      if (message.error) waiter.reject(new Error(message.error.message ?? "The host refused the request."));
+      else waiter.resolve(message.result);
+    }
+  });
+
+  /** Calls a bridge tool and returns its machine-readable part; the text is for the agent and serves as the error message. */
+  async function read(tool, args = {}) {
+    const result = await request("tools/call", { name: tool, arguments: args });
+    if (result?.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+    const text = (result?.content ?? []).map((part) => part?.text ?? "").join("\n").trim();
+    throw new Error(text || "the bridge returned no data");
+  }
+
+  // --- State -------------------------------------------------------------------------------------------------
+
+  const state = {
+    phase: "connecting", // connecting | ready | failed | standalone
+    failure: "",
+    hostContext: {},
+    status: null,
+    usage: null,
+    jobs: null,
+    errors: {},
+    open: new Set(), // jobs whose result is unfolded
+    results: new Map(), // job id → { result, changes }, or null while it is being read
+    stopping: new Set(),
+    saving: new Set(), // kinds with a defaults save on its way
+  };
+  const lastRead = { status: 0, usage: 0, jobs: 0 };
+  const reading = new Map(); // kind → the reading that is on its way
+  let defaultsVersion = 0; // bumped by every save, so a status that started earlier cannot undo one
+
+  const $ = (id) => document.getElementById(id);
+  const isActive = (job) => job.status === "queued" || job.status === "running";
+
+  function applyHostContext(context) {
+    if (!context || typeof context !== "object") return;
+    state.hostContext = { ...state.hostContext, ...context };
+    const merged = state.hostContext;
+    if (merged.locale) setLocale(merged.locale);
+    if (merged.theme === "light" || merged.theme === "dark") document.documentElement.dataset.theme = merged.theme;
+    // The host passes its design variables; with them at hand the page keeps the host's look in both themes.
+    const variables = merged.styles?.variables;
+    if (variables && typeof variables === "object") {
+      for (const [name, value] of Object.entries(variables)) {
+        if (name.startsWith("--") && typeof value === "string") document.documentElement.style.setProperty(name, value);
+      }
+      document.documentElement.classList.add("host");
+    }
+  }
+
+  function setPhase(phase, failure = "") {
+    state.phase = phase;
+    state.failure = failure;
+    const key = { connecting: "connecting", failed: "handshakeFailed", standalone: "standalone" }[phase];
+    $("notice").hidden = !key;
+    $("notice").innerHTML = key
+      ? "<p>" + esc(t(key)) + "</p>" +
+        (failure ? '<p class="error-line">' + esc(failure) + "</p>" : "") +
+        (phase === "failed" ? '<button class="btn" id="retry" type="button">' + esc(t("retry")) + "</button>" : "")
+      : "";
+    $("content").hidden = phase !== "ready";
+    $("refresh").hidden = phase !== "ready";
+  }
+
+  // --- Reading the bridge -------------------------------------------------------------------------------------
+
+  async function load(kind, { force = false } = {}) {
+    if (state.phase !== "ready") return;
+    // A reading that is on its way is not started twice; one asked for by hand follows it.
+    while (reading.has(kind)) {
+      if (!force) return;
+      await reading.get(kind);
+    }
+    const interval = kind === "jobs" && state.jobs?.some(isActive) ? INTERVALS.jobsActive : INTERVALS[kind];
+    if (!force && Date.now() - lastRead[kind] < interval) return;
+    lastRead[kind] = Date.now();
+    $("refresh").classList.add("busy");
+    const attempt = (async () => {
+      const version = kind === "status" ? defaultsVersion : 0;
+      try {
+        const data =
+          kind === "status"
+            ? await read("codex_status")
+            : kind === "usage"
+              ? await read("codex_usage")
+              : await read("codex_job", { wait_ms: 0 });
+        // A save that landed while this status was on its way wins over the older defaults that just came back.
+        if (kind === "status" && version !== defaultsVersion && state.status?.defaults) {
+          data.defaults = state.status.defaults;
+        }
+        state[kind] = kind === "jobs" ? data.jobs ?? [] : data;
+        state.errors[kind] = null;
+      } catch (error) {
+        state.errors[kind] = error.message;
+      } finally {
+        reading.delete(kind);
+        $("refresh").classList.toggle("busy", reading.size > 0);
+        render(kind);
+      }
+    })();
+    reading.set(kind, attempt);
+    await attempt;
+  }
+
+  async function refreshAll() {
+    await Promise.all([load("status", { force: true }), load("usage", { force: true }), load("jobs", { force: true })]);
+  }
+
+  // The list carries no result text, so it is read when a job is unfolded.
+  async function loadResult(job) {
+    state.results.set(job.id, null);
+    renderJobs();
+    try {
+      const data = await read("codex_job", { job_id: job.id, wait_ms: 0 });
+      state.results.set(job.id, { result: data.job?.result ?? "", changes: data.job?.changes ?? null });
+    } catch (error) {
+      state.results.set(job.id, { result: t("readFailed", { message: error.message }), changes: null });
+    }
+    renderJobs();
+  }
+
+  // --- Rendering ----------------------------------------------------------------------------------------------
+
+  const ICONS = {
+    refresh:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.7 1.8v3h-3"/></svg>',
+    completed:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>',
+    failed:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+    cancelled:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 11.8l7.6-7.6"/></svg>',
+    clock:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.6"/></svg>',
+  };
+
+  function renderChrome() {
+    $("subtitle").textContent = t("subtitle");
+    $("quota-title").textContent = t("quotaTitle");
+    $("defaults-title").textContent = t("defaultsTitle");
+    $("footer").textContent = t("footer");
+    const refresh = $("refresh");
+    refresh.innerHTML = ICONS.refresh;
+    refresh.title = t("refresh");
+    refresh.setAttribute("aria-label", t("refresh"));
+    setPhase(state.phase, state.failure);
+  }
+
+  function renderStatus() {
+    const status = state.status;
+    const strip = (tone, body) => '<div class="strip ' + tone + '"><i class="dot"></i>' + body + "</div>";
+    if (!status) {
+      const message = state.errors.status ? t("readFailed", { message: state.errors.status }) : t("loading");
+      $("status").innerHTML = strip("", '<span class="muted">' + esc(message) + "</span>");
+    } else if (!status.found) {
+      $("status").innerHTML = strip(
+        "strip-bad",
+        "<div><strong>" + esc(t("notFound")) + '</strong><div class="muted small">' + esc(status.message) + "</div></div>",
+      );
+    } else {
+      const login = status.loggedIn
+        ? '<span class="muted">' + esc(status.login) + "</span>"
+        : "<strong>" + esc(t("notLoggedIn")) + "</strong>";
+      $("status").innerHTML = strip(
+        status.loggedIn ? "strip-ok" : "strip-warn",
+        '<div class="strip-text"><strong>Codex CLI</strong><span class="mono">' + esc(status.version) +
+          '</span><span class="faint">·</span>' + login + "</div>",
+      );
+    }
+    renderDefaults();
+  }
+
+  const choiceOrigin = (source) =>
+    source === "plugin settings" ? t("fromSettings") : source === "bridge panel" ? t("fromPanel") : t("fromConfig");
+
+  function renderDefaults() {
+    const box = $("defaults");
+    // While a save is on its way the rows stay as they are; the render after it redraws them.
+    if (state.saving.size) return;
+    const choices = state.status?.defaults;
+    if (!choices) {
+      box.innerHTML = '<p class="muted" style="margin:0">' + esc(t("loading")) + "</p>";
+      return;
+    }
+    const models = state.status?.models ?? [];
+    const options = (items, current) =>
+      items
+        .map(
+          (item) =>
+            '<option value="' + esc(item.value) + '"' + (item.value === current ? " selected" : "") +
+            (item.title ? ' title="' + esc(item.title) + '"' : "") + ">" + esc(item.label) + "</option>",
+        )
+        .join("");
+    const rows = choices.map((choice) => {
+      const entry = models.find((model) => model.id === choice.model) ?? null;
+      const efforts = entry ? entry.efforts : [];
+      const effortItems = efforts.map((effort) => ({ value: effort, label: effort }));
+      // A value the list does not know stays visible, so that nothing is dropped silently.
+      if (choice.effort && !efforts.includes(choice.effort)) effortItems.push({ value: choice.effort, label: choice.effort });
+      const modelItems = models.map((model) => ({ value: model.id, label: model.id, title: model.description }));
+      if (choice.model && !models.some((model) => model.id === choice.model)) {
+        modelItems.push({ value: choice.model, label: choice.model });
+      }
+      let source = t("chosenByCodex");
+      if (choice.modelSource && choice.effortSource === choice.modelSource) {
+        source = t("model") + " " + t("and") + " " + t("effort") + " — " + choiceOrigin(choice.modelSource);
+      } else if (choice.modelSource || choice.effortSource) {
+        const parts = [];
+        if (choice.modelSource) parts.push(t("model") + " — " + choiceOrigin(choice.modelSource));
+        if (choice.effortSource) parts.push(t("effort") + " — " + choiceOrigin(choice.effortSource));
+        source = parts.join("; ");
+      }
+      const overridden = choice.modelSource === "bridge panel" || choice.effortSource === "bridge panel";
+      return (
+        '<div class="choice" data-kind="' + choice.kind + '">' +
+        '<span class="choice-kind">' + esc(t(choice.kind)) + "</span>" +
+        '<span class="choice-value">' +
+        '<select class="select" data-kind="' + choice.kind + '" data-field="model" aria-label="' +
+          esc(t(choice.kind) + ": " + t("model")) + '">' +
+        '<option value=""' + (choice.model ? "" : " selected") + ">" + esc(t("modelDefault")) + "</option>" +
+        options(modelItems, choice.model ?? "") + "</select>" +
+        '<select class="select" data-kind="' + choice.kind + '" data-field="effort" aria-label="' +
+          esc(t(choice.kind) + ": " + t("effort")) + '">' +
+        '<option value=""' + (choice.effort ? "" : " selected") + ">" + esc(t("effortDefault")) + "</option>" +
+        options(effortItems, choice.effort ?? "") + "</select>" +
+        (overridden
+          ? '<button class="btn-mini" type="button" data-act="reset" data-kind="' + choice.kind + '" title="' +
+            esc(t("resetTitle")) + '">' + esc(t("resetLabel")) + "</button>"
+          : "") +
+        "</span>" +
+        '<span class="choice-source">' + esc(source) + "</span>" +
+        choice.warnings.map((warning) => '<span class="choice-warn">⚠ ' + esc(warning) + "</span>").join("") +
+        "</div>"
+      );
+    });
+    box.innerHTML =
+      (state.errors.defaults ? '<p class="error-line">' + esc(state.errors.defaults) + "</p>" : "") +
+      (!models.length && state.status?.catalogError
+        ? '<p class="error-line">' + esc(t("catalogDown", { message: state.status.catalogError })) + "</p>"
+        : "") +
+      rows.join("") +
+      '<p class="faint small" style="margin:8px 0 0">' + esc(t("settingsHint")) + "</p>";
+  }
+
+  // Saves one field of one kind, or undoes the row's saved choice; the answer carries the choice as it is now.
+  async function saveDefault(kind, field, value) {
+    state.saving.add(kind);
+    state.errors.defaults = null;
+    // The row waits disabled, without a re-render that would drop what the user has just chosen.
+    for (const select of $("defaults").querySelectorAll("select")) {
+      if (select.dataset.kind === kind) select.disabled = true;
+    }
+    try {
+      const data = await read(
+        "codex_defaults",
+        field === "reset" ? { kind, reset: true } : { kind, [field]: value === "" ? null : value },
+      );
+      const choice = data.defaults?.find((item) => item.kind === kind);
+      if (choice && state.status?.defaults) {
+        state.status.defaults = state.status.defaults.map((item) => (item.kind === choice.kind ? choice : item));
+      }
+      defaultsVersion += 1;
+    } catch (error) {
+      state.errors.defaults = t("saveFailed", { message: error.message });
+    } finally {
+      state.saving.delete(kind);
+      renderDefaults();
+    }
+  }
+
+  function renderUsage() {
+    const usage = state.usage;
+    const plan = usage?.plan;
+    $("quota-plan").textContent = plan && plan.type !== "unknown" ? plan.type : "";
+    if (!plan) {
+      const message = usage?.error ?? state.errors.usage;
+      $("quota").innerHTML =
+        '<p class="muted" style="margin:0">' + esc(message ? t("quotaUnavailable", { message }) : t("loading")) + "</p>";
+      return;
+    }
+    const windows = plan.windows.map((window) => {
+      const percent = window.usedPercent;
+      const known = typeof percent === "number";
+      const level = !known || plan.blocked || percent >= 90 ? "high" : percent >= 70 ? "warn" : "";
+      return (
+        '<div class="window">' +
+        '<div class="window-head"><span>' + esc(t(window.id)) + "</span><strong>" + (known ? formatNumber(percent) + "%" : "—") + "</strong></div>" +
+        '<div class="bar" data-level="' + level + '" role="progressbar" aria-label="' + esc(t(window.id)) +
+          '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (known ? percent : 0) +
+          '"><i style="width:' + (known ? Math.max(0, Math.min(100, percent)) : 0) + '%"></i></div>' +
+        '<div class="window-foot">' +
+        "<span>" + (known ? esc(t("free", { percent: 100 - percent })) : esc(t("unavailable"))) + "</span>" +
+        (window.resetsAt
+          ? '<span data-live="countdown" data-until="' + window.resetsAt * 1000 + '">' +
+              esc(t("resetsIn", { time: duration(window.resetsAt * 1000 - Date.now()) })) + "</span>" +
+            '<span class="faint">' + esc(t("resetsAt", { time: dayClock(window.resetsAt * 1000) })) + "</span>"
+          : "") +
+        "</div></div>"
+      );
+    });
+    const notes = plan.blocked
+      ? '<p class="quota-note is-bad">' + esc(t("blocked")) + "</p>"
+      : plan.spendControlReached
+        ? '<p class="quota-note">' + esc(t("spendControl")) + "</p>"
+        : "";
+    const facts = [];
+    if (typeof plan.resetCredits === "number") facts.push(t("resetCredits", { count: formatNumber(plan.resetCredits) }));
+    if (plan.creditsUnlimited) facts.push(t("creditsLeft", { count: "∞" }));
+    else if (plan.credits !== null && plan.credits !== undefined) {
+      facts.push(t("creditsLeft", { count: formatNumber(Number(plan.credits)) }));
+    }
+    if (usage.tokenError) facts.push(t("tokens") + ": " + usage.tokenError);
+    else if (usage.tokens) {
+      const { tokens } = usage;
+      const today = tokens.today === null ? t("todayUnreported") : t("tokensToday", { today: formatNumber(tokens.today) });
+      facts.push(t("tokens") + ": " + today + " · " + t("tokensWeek", { week: formatNumber(tokens.week) }));
+      if (typeof tokens.lifetime === "number" && typeof tokens.busiestDay === "number") {
+        facts.push(t("tokensLifetime", { total: abbreviate(tokens.lifetime), peak: abbreviate(tokens.busiestDay) }));
+      }
+    }
+    $("quota").innerHTML =
+      windows.join("") + notes +
+      (facts.length ? '<div class="facts">' + facts.map((fact) => "<span>" + esc(fact) + "</span>").join("") + "</div>" : "");
+  }
+
+  // --- Jobs ---------------------------------------------------------------------------------------------------
+
+  function quotaDelta(job) {
+    const changes = [];
+    for (const id of ["fiveHour", "weekly"]) {
+      const before = job.usageBefore?.[id];
+      const after = job.usageAfter?.[id];
+      if (typeof before === "number" && typeof after === "number" && before !== after) {
+        changes.push(t(id === "fiveHour" ? "fiveHourShort" : "weeklyShort") + " " + before + "% → " + after + "%");
+      }
+    }
+    return changes.length ? t("quotaDelta", { changes: changes.join(", ") }) : "";
+  }
+
+  function finishedMeta(job) {
+    const parts = [];
+    if (job.tokens) {
+      const cached = job.tokens.input ? Math.round((job.tokens.cached / job.tokens.input) * 100) : 0;
+      parts.push(t("tokensShort", { count: formatNumber(job.tokens.input) }) + (cached ? " (" + t("cached", { percent: cached }) + ")" : ""));
+    }
+    const delta = quotaDelta(job);
+    if (delta) parts.push(delta);
+    if (job.kind === "run") {
+      parts.push(job.branch ? t("branch", { branch: job.branch }) : job.worktree ? t("worktree") : t("inPlace"));
+      if (job.committed !== null) parts.push(job.committed ? t("committed") : t("uncommitted"));
+    }
+    if (job.commands) parts.push(commandCount(job.commands));
+    return parts.join(" · ");
+  }
+
+  const activityText = (job) => (job.status === "running" ? job.activity || t("starting") : t("queued"));
+
+  // What decides the skeleton of a card: its state, what is unfolded, and whether an unfolded result has arrived.
+  // While this stays the same the card is only patched, so a button keeps its focus.
+  const shape = (job) =>
+    [
+      job.status,
+      state.open.has(job.id),
+      state.stopping.has(job.id),
+      Boolean(state.results.get(job.id)),
+      job.commands > 0,
+    ].join(":");
+
+  function jobNode(job) {
+    const active = isActive(job);
+    const opened = state.open.has(job.id);
+    const cached = state.results.get(job.id);
+    const stopping = state.stopping.has(job.id);
+    const actions = active
+      ? '<button class="btn btn-danger" type="button" data-act="stop" data-id="' + esc(job.id) + '"' + (stopping ? " disabled" : "") +
+        ">" + esc(stopping ? t("stopping") : t("stop")) + "</button>"
+      : '<button class="btn" type="button" data-act="toggle" data-id="' + esc(job.id) + '">' +
+        esc(opened ? t("hide") : job.status === "completed" ? t("showResult") : t("showError")) + "</button>";
+    const time = active
+      ? '<span class="mono small muted" data-live="elapsed" data-since="' + (job.startedAt ?? job.createdAt) + '">' +
+          elapsedText((Date.now() - (job.startedAt ?? job.createdAt)) / 1000) + "</span>"
+      : '<span class="mono small muted">' + elapsedText(job.elapsedSeconds) + "</span>";
+    const detail = active
+      ? '<div class="job-activity"><span aria-hidden="true">▸</span><span data-f="activity">' + esc(activityText(job)) + "</span></div>" +
+        (job.commands ? '<div class="job-meta" data-f="commands">' + esc(commandCount(job.commands)) + "</div>" : "")
+      : '<div class="job-meta" data-f="meta">' + esc(finishedMeta(job)) + "</div>" +
+        (job.status !== "completed" && !opened && job.error ? '<div class="job-meta job-error">' + esc(shorten(job.error)) + "</div>" : "");
+    let body = "";
+    if (opened) {
+      body = "<pre class=\"result" + (job.status === "completed" ? "" : " result-error") + '">' +
+        esc(cached ? cached.result : t("loading")) + "</pre>";
+      if (cached?.changes) body += '<div class="job-meta">' + esc(cached.changes).replace(/\n/g, "<br>") + "</div>";
+    }
+    const copy =
+      opened && job.status === "completed"
+        ? '<button class="btn" type="button" data-act="copy" data-id="' + esc(job.id) + '">' + esc(t("copy")) + "</button>"
+        : "";
+    const template = document.createElement("template");
+    template.innerHTML =
+      '<article class="job" data-id="' + esc(job.id) + '" data-shape="' + shape(job) + '">' +
+      '<div class="job-head"><span class="state state-' + esc(job.status) + '">' +
+      (active ? (job.status === "running" ? '<i class="spinner"></i>' : ICONS.clock) : ICONS[job.status] ?? ICONS.cancelled) +
+      "<span>" + esc(t(job.status)) + "</span></span>" +
+      '<span class="small">' + esc(t(job.kind)) + "</span>" +
+      (job.model ? '<span class="chip mono">' + esc(job.model) + "</span>" : "") +
+      '<span class="spacer"></span>' + time + "</div>" +
+      '<div class="job-title">' + esc(job.title) + "</div>" + detail +
+      '<div class="job-actions">' + actions + copy + "</div>" + body +
+      "</article>";
+    return template.content.firstElementChild;
+  }
+
+  const shorten = (text) => {
+    const flat = String(text).replace(/\s+/g, " ").trim();
+    return flat.length > 160 ? flat.slice(0, 159) + "…" : flat;
+  };
+
+  function renderJobs() {
+    $("jobs-title").textContent = t("jobsTitle");
+    const list = $("jobs");
+    const jobs = state.jobs;
+    const error = $("jobs-error");
+    error.hidden = !state.errors.jobs;
+    error.textContent = state.errors.jobs ? t("readFailed", { message: state.errors.jobs }) : "";
+    $("jobs-count").textContent = jobs?.length ? formatNumber(jobs.length) : "";
+    if (!jobs || !jobs.length) {
+      const message = document.createElement("p");
+      message.className = "empty";
+      if (!jobs) message.textContent = t("loading");
+      // The command names are the bridge's own, so they go in as markup rather than as text.
+      else {
+        message.innerHTML = esc(t("jobsEmpty", { commands: "{commands}" })).replace(
+          "{commands}",
+          COMMANDS.map((name) => "<code>" + name + "</code>").join(", "),
+        );
+      }
+      list.replaceChildren(message);
+      return;
+    }
+    // Cards are kept and patched in place, and moved into the reported order: newest first.
+    for (const child of [...list.children]) if (!child.dataset.id) child.remove();
+    const existing = new Map([...list.children].map((node) => [node.dataset.id, node]));
+    let cursor = list.querySelector("[data-id]");
+    for (const job of jobs) {
+      let node = existing.get(job.id) ?? null;
+      if (node && node.dataset.shape !== shape(job)) {
+        const fresh = jobNode(job);
+        node.replaceWith(fresh);
+        node = fresh;
+      } else if (!node) {
+        node = jobNode(job);
+        list.insertBefore(node, cursor);
+      } else {
+        if (node !== cursor) list.insertBefore(node, cursor);
+        patchJob(node, job);
+      }
+      cursor = node.nextSibling;
+      existing.delete(job.id);
+    }
+    for (const stale of existing.values()) stale.remove();
+  }
+
+  // Texts that move while a card stays as it is.
+  function patchJob(node, job) {
+    const set = (field, text) => {
+      const target = node.querySelector('[data-f="' + field + '"]');
+      if (target && target.textContent !== text) target.textContent = text;
+    };
+    if (isActive(job)) set("activity", activityText(job));
+    else set("meta", finishedMeta(job));
+  }
+
+  function render(kind) {
+    if (kind === "all") renderChrome();
+    if (kind === "status" || kind === "all") renderStatus();
+    if (kind === "usage" || kind === "all") renderUsage();
+    if (kind === "jobs" || kind === "all") renderJobs();
+  }
+
+  // Once a second: the timers move, and whatever is due is read.
+  function tick() {
+    for (const node of document.querySelectorAll("[data-live]")) {
+      const stamp = Number(node.dataset.until ?? node.dataset.since);
+      if (!Number.isFinite(stamp)) continue;
+      const text =
+        node.dataset.live === "countdown"
+          ? t("resetsIn", { time: duration(stamp - Date.now()) })
+          : elapsedText((Date.now() - stamp) / 1000);
+      if (node.textContent !== text) node.textContent = text;
+    }
+    if (state.phase !== "ready" || document.hidden) return;
+    void load("jobs");
+    void load("usage");
+    void load("status");
+  }
+
+  // --- Actions ------------------------------------------------------------------------------------------------
+
+  // A button answers for a moment, then says what it said.
+  function flash(button, message) {
+    const original = button.textContent;
+    button.textContent = message;
+    button.disabled = true;
+    setTimeout(() => {
+      button.textContent = original;
+      button.disabled = false;
+    }, 1600);
+  }
+
+  async function copyResult(job, button) {
+    const cached = state.results.get(job.id);
+    const text = cached?.changes ? cached.result + "\n\n" + cached.changes : cached?.result ?? "";
+    try {
+      if (!text || !navigator.clipboard?.writeText) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(text);
+      flash(button, t("copied"));
+    } catch {
+      flash(button, t("copyFailed"));
+    }
+  }
+
+  async function stopJob(job) {
+    state.stopping.add(job.id);
+    renderJobs();
+    try {
+      await read("codex_job", { job_id: job.id, action: "cancel" });
+    } catch (error) {
+      state.errors.jobs = error.message;
+    } finally {
+      state.stopping.delete(job.id);
+      await load("jobs", { force: true });
+    }
+  }
+
+  $("jobs").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-act]");
+    const job = button && (state.jobs ?? []).find((item) => item.id === button.dataset.id);
+    if (!job) return;
+    if (button.dataset.act === "stop") void stopJob(job);
+    else if (button.dataset.act === "copy") void copyResult(job, button);
+    else if (state.open.has(job.id)) {
+      state.open.delete(job.id);
+      renderJobs();
+    } else {
+      state.open.add(job.id);
+      void loadResult(job);
+    }
+  });
+
+  $("defaults").addEventListener("change", (event) => {
+    const select = event.target.closest("select[data-field]");
+    if (select) void saveDefault(select.dataset.kind, select.dataset.field, select.value);
+  });
+  $("defaults").addEventListener("click", (event) => {
+    const reset = event.target.closest('button[data-act="reset"]');
+    if (reset) void saveDefault(reset.dataset.kind, "reset");
+  });
+
+  $("refresh").addEventListener("click", () => void refreshAll());
+  $("notice").addEventListener("click", (event) => {
+    if (event.target.closest("#retry")) location.reload();
+  });
+
+  // --- Start ---------------------------------------------------------------------------------------------------
+
+  notifications["ui/notifications/host-context-changed"] = (params) => {
+    applyHostContext(params);
+    render("all");
+    renderJobs();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void refreshAll();
+  });
+
+  async function connect() {
+    setLocale(navigator.language);
+    render("all");
+    if (!embedded) return setPhase("standalone");
+    let timer;
+    try {
+      const answer = await Promise.race([
+        request("ui/initialize", {
+          appInfo: { name: "codex-bridge-panel", version: VERSION },
+          appCapabilities: {},
+          protocolVersion: PROTOCOL,
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("the handshake timed out")), HANDSHAKE_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      send({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+      applyHostContext(answer?.hostContext);
+      setPhase("ready");
+      await refreshAll();
+    } catch (error) {
+      clearTimeout(timer);
+      setPhase("failed", error?.message ?? String(error));
+    }
+  }
+
+  setInterval(tick, 1000);
+  void connect();
+})();
+</script>
+</body>
+</html>
