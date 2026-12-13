@@ -185,6 +185,18 @@ try {
   check("the worktree of the cancelled run is removed", !existsSync(abandonedView.worktree), abandonedView.worktree);
   const branchLeft = spawnSync("git", ["-C", repo, "branch", "--list", abandonedBranch], { encoding: "utf8" }).stdout.trim();
   check("the branch of the cancelled run is removed too", branchLeft === "", branchLeft);
+
+  console.log("review then fix");
+  // The chain the /codex-fix flow runs: the findings of the review become an in-place run that changes files.
+  const fixed = await call("codex_run", {
+    objective: "Исправить подтверждённые замечания ревью",
+    context: review.data.job.result,
+    cwd: repo,
+    where: "in-place",
+    wait_ms: 30000,
+  });
+  check("an in-place fix run completes outside any worktree", fixed.data?.job?.status === "completed" && fixed.data.job.branch === null && fixed.data.job.worktree === null, JSON.stringify({ branch: fixed.data?.job?.branch, worktree: fixed.data?.job?.worktree }));
+  check("the fix is left uncommitted next to the user's work", fixed.data.job.committed === false && /REVIEW-FIXES\.md/.test(fixed.data.job.changes ?? ""), JSON.stringify({ status: fixed.data?.job?.status, committed: fixed.data?.job?.committed, changes: fixed.data?.job?.changes }));
 } catch (error) {
   failed += 1;
   console.log(`  FAIL  the scenario broke off: ${error.stack ?? error}`);

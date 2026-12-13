@@ -160,11 +160,12 @@ const BRIDGE = "mcp__plugin_codex-bridge_codex-bridge__";
 const BUILTINS = new Set(["Read"]);
 // ZCode gives a subagent four turns unless the definition asks for more; waiting for Codex takes a few.
 const DEFAULT_MAX_TURNS = 4;
-// One agent per kind of task: its task tool, and the tools of ZCode itself it may use besides the bridge.
+// One agent per kind of task: its task tool(s), and the tools of ZCode itself it may use besides the bridge.
 const EXPECTED = {
-  "codex-reviewer": { task: "codex_review", own: ["Read"] },
-  "codex-planner": { task: "codex_plan", own: [] },
-  "codex-runner": { task: "codex_run", own: [] },
+  "codex-reviewer": { tasks: ["codex_review"], own: ["Read"] },
+  "codex-planner": { tasks: ["codex_plan"], own: [] },
+  "codex-runner": { tasks: ["codex_run"], own: [] },
+  "codex-fixer": { tasks: ["codex_review", "codex_run"], own: ["Read"] },
 };
 const COMMON = ["codex_job", "codex_status", "codex_usage"];
 const RESERVED = ["general-purpose", "Explore"];
@@ -233,8 +234,8 @@ try {
       values.description,
     );
     check(
-      `${name}: the task tool, the waiting tools and nothing else`,
-      tools.length > 0 && sameSet(short, [expected.task, ...COMMON, ...expected.own]),
+      `${name}: the task tool(s), the waiting tools and nothing else`,
+      tools.length > 0 && sameSet(short, [...expected.tasks, ...COMMON, ...expected.own]),
       tools.join(", "),
     );
     const missing = tools.filter((tool) => tool.startsWith("mcp__") && !snapshot.has(tool));
@@ -258,7 +259,7 @@ try {
     const mentioned = [...new Set(body.match(/codex_[a-z]+/g) ?? [])];
     check(
       `${name}: the prompt names its task tool and codex_job, and no tool it lacks`,
-      mentioned.includes(expected.task) && mentioned.includes("codex_job") && mentioned.every((tool) => tools.includes(BRIDGE + tool)),
+      expected.tasks.every((task) => mentioned.includes(task)) && mentioned.includes("codex_job") && mentioned.every((tool) => tools.includes(BRIDGE + tool)),
       `${mentioned.join(", ")} vs ${tools.join(", ")}`,
     );
     check(`${name}: the prompt tells how long to wait`, /wait_ms: \d{6}/.test(body), "");

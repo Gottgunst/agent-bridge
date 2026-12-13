@@ -192,6 +192,13 @@ async function standIn(argv) {
       "",
       "Checked: the scratch directory is removed before the job settles, and reviews pass `--ephemeral`, so no thread is saved.",
     ].join("\n");
+  } else if (prompt.includes("[P1]")) {
+    // A fix job: the review findings are in the prompt, so the stand-in makes the change it is asked for.
+    if (directory && existsSync(directory)) {
+      writeFileSync(path.join(directory, "REVIEW-FIXES.md"), "# Review fixes\n\nApplied by the stand-in for Codex.\n");
+    }
+    message =
+      "Исправил подтверждённые замечания ревью и описал правки в REVIEW-FIXES.md. Проверил `node --check server/*.mjs` — ошибок нет.";
   } else if (prompt.includes("FAKE:run")) {
     // An execution changes the directory it works in, the way a real run would.
     if (directory && existsSync(directory)) {

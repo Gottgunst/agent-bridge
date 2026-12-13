@@ -12,8 +12,9 @@ const INSTRUCTIONS =
   "and in the project directory itself only when the user asked for that. " +
   "codex_status shows the models to choose from, codex_usage the remaining plan quota; both cost no quota. " +
   "The user can also watch quota, defaults and jobs in the Codex Bridge panel of the session. " +
-  "The plugin also ships the subagents codex-reviewer, codex-planner and codex-runner, which call Codex, wait and " +
-  "check the result in the background; hand them the whole task, because they cannot ask the user. " +
+  "The plugin also ships the subagents codex-reviewer, codex-planner, codex-runner and codex-fixer (review plus " +
+  "fixes), which call Codex, wait and check the result in the background; hand them the whole task, because they " +
+  "cannot ask the user. " +
   "Calls take from about half a minute to several minutes. When a call returns with status pending, " +
   "wait for the job with codex_job. Call codex_status when Codex is not found or not logged in.";
 

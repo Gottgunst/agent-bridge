@@ -2,13 +2,14 @@
 
 Плагин [ZCode](https://zcode.ai), который поручает Codex планирование, ревью и исполнение кода. Работает через установленный Codex CLI и ваш вход в ChatGPT — ключи OpenAI API не нужны.
 
-> A ZCode plugin that delegates planning, code review and execution to Codex CLI through your ChatGPT login (no API keys). Ships a live session panel, editable model defaults and three subagents that run Codex work in the background.
+> A ZCode plugin that delegates planning, code review, execution and a review-plus-fix loop to Codex CLI through your ChatGPT login (no API keys). Ships a live session panel, editable model defaults and four subagents that run Codex work in the background.
 
 ## Возможности
 
 - **План, ревью и исполнение** — Codex читает проект или меняет файлы в отдельном рабочем дереве git (`codex/…`); уточнение плана и продолжение исполнения через `thread_id`.
+- **Ревью с исправлением** — Codex находит замечания, проверяются по коду, подтверждённые он же правит в каталоге проекта; без автокоммита.
 - **Панель сессии** — квота плана ChatGPT с таймерами, модели по умолчанию выпадающими списками, задания живьём: остановка, раскрытие и копирование результата.
-- **Субагенты** — `codex-reviewer`, `codex-planner`, `codex-runner` уходят в фон и возвращают готовый отчёт; ревьюер проверяет замечания по коду.
+- **Субагенты** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` уходят в фон и возвращают готовый отчёт; ревьюер проверяет замечания по коду.
 - **Без расхода квоты на сводку** — `codex_status`, `codex_usage`, `codex_defaults` и панель читают Codex через `app-server` и не тратят окна плана.
 
 ## Установка
@@ -22,8 +23,9 @@
 ## Быстрый старт
 
 - `/codex-review незакоммиченные изменения, проверь обработку ошибок` — ревью Codex с проверкой замечаний по коду.
+- `/codex-fix …` — ревью и исправление: Codex правит подтверждённые замечания, правки остаются незакоммиченными.
 - `/codex-plan добавить оплату` — план; `/codex-run добавить скидки` — исполнение в рабочем дереве.
-- `/codex-sub-review …` — то же через субагента: задание уходит в фон, отчёт приходит готовым.
+- `/codex-sub-review …`, `/codex-sub-fix …` — то же через субагента: задание уходит в фон, отчёт приходит готовым.
 - `/codex` — сводка без расхода квоты: настройки, модели, остаток плана, задания.
 
 Подробности — в [codex-bridge/README.md](codex-bridge/README.md): инструменты, субагенты, настройки, как устроена панель и ограничения.
