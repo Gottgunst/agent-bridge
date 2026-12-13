@@ -32,7 +32,7 @@ You need [ZCode](https://zcode.ai) and the [Codex CLI](https://github.com/openai
 - `/codex-sub-review …`, `/codex-sub-fix …` — the same through a subagent: the job runs in the background and returns a finished report.
 - `/codex` — a one-call summary that costs no quota: settings, models, plan usage, session jobs.
 
-The full documentation — tools, subagents, settings, how the panel works and the limitations — lives in [codex-bridge/README.md](codex-bridge/README.md) (in Russian).
+The full documentation — tools, subagents, settings, how the panel works and the limitations — lives in [codex-bridge/README.en.md](codex-bridge/README.en.md).
 
 ## Development
 
