@@ -14,6 +14,10 @@
 - **Субагенты** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` уходят в фон и возвращают готовый отчёт; ревьюер проверяет замечания по коду.
 - **Без расхода квоты на сводку** — `codex_status`, `codex_usage`, `codex_defaults` и панель читают Codex через `app-server` и не тратят окна плана.
 
+![Панель Codex Bridge: квота, модели по умолчанию, задания сессии](docs/screenshots/panel-light.png)
+
+*Панель на демонстрационном стенде (данные подставные): квота плана с таймерами, выбор моделей, задания всех состояний.*
+
 ## Установка
 
 Нужны: [ZCode](https://zcode.ai), [Codex CLI](https://github.com/openai/codex) с выполненным `codex login` (подписка ChatGPT).

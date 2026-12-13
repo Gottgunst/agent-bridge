@@ -12,6 +12,10 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 - **Four subagents** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` run long work in the background and return a finished report; the reviewer checks every finding against the code.
 - **Quota-free summaries** — `codex_status`, `codex_usage`, `codex_defaults` and the panel talk to Codex through `app-server` and never spend plan windows.
 
+![The Codex Bridge panel: plan quota, model defaults, session jobs](docs/screenshots/panel-light.png)
+
+*The panel on the demo stand (fake data): plan quota with timers, model pickers, jobs of every state.*
+
 ## Install
 
 You need [ZCode](https://zcode.ai) and the [Codex CLI](https://github.com/openai/codex) logged in with ChatGPT (a ChatGPT subscription).
