@@ -39,7 +39,7 @@ export function standInEnvironment(scratch, settings = {}) {
 }
 
 // A launcher that runs the Kimi stand-in as an ordinary node script with the arguments unchanged.
-function kimiLauncher(scratch) {
+export function kimiLauncher(scratch) {
   const script = path.join(scratch, "kimi");
   const body = `#!/usr/bin/env bash\nexec "${process.execPath}" "${path.join(plugin, "tests", "fake-kimi.mjs")}" "$@"\n`;
   writeFileSync(script, body);

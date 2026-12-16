@@ -1,12 +1,14 @@
 // The Kimi Code CLI as a second provider: finds the executable, knows the model list and the saved defaults,
 // and builds the command lines of prompt mode. Read-only for Kimi is by instruction only: unlike Codex, the
 // CLI has no OS sandbox, and prompt mode runs with approvals decided for it.
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { debug } from "./codex.mjs";
 
 let cachedLaunch = null;
+const exec = promisify(execFile);
 
 async function isFile(candidate) {
   try {
@@ -23,8 +25,13 @@ function launcherCommand(launcher, environment) {
   if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(launcher)) {
     return { command: launcher, args: [] };
   }
-  return { command: environment.ComSpec || "cmd.exe", args: ["/d", "/c", launcher] };
+  // With /s, cmd.exe strips the first and last quotes if the command starts with a quote.
+  // The @ prefix keeps the launcher's own quotes in place, including when later arguments contain quotes.
+  return { command: environment.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", "@", launcher] };
 }
+
+const probe = (launch, args) =>
+  exec(launch.command, [...launch.args, ...args], { timeout: 30_000, windowsHide: true });
 
 /** The command line that runs the `kimi` inside an installed @moonshot-ai/kimi-code package, or null. */
 async function packageLaunch(packageDirectory, environment) {
@@ -101,19 +108,27 @@ export async function kimiStatus() {
   } catch (error) {
     return { found: false, message: error.message };
   }
-  const run = spawnSync(launch.command, [...launch.args, "--version"], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
-  });
-  return {
-    found: true,
-    source: launch.source,
-    version: (run.stdout ?? "").trim() || null,
-    // There is no headless login check, so a failed job is where auth problems surface.
-    loggedIn: null,
-    login: "not visible headless; a failed job reports login problems. Run `kimi login` once to authenticate.",
-  };
+  try {
+    const { stdout } = await probe(launch, ["--version"]);
+    return {
+      found: true,
+      source: launch.source,
+      version: stdout.trim() || null,
+      error: null,
+      // There is no headless login check, so a failed job is where auth problems surface.
+      loggedIn: null,
+      login: "not visible headless; a failed job reports login problems. Run `kimi login` once to authenticate.",
+    };
+  } catch (error) {
+    return {
+      found: true,
+      source: launch.source,
+      version: null,
+      loggedIn: null,
+      error: `kimi --version failed: ${typeof error.code === "number" ? `exit code ${error.code}` : error.message}`,
+      login: null,
+    };
+  }
 }
 
 // The models of the Kimi Code subscription, as the documentation lists them. Platform-only ids such as
@@ -193,14 +208,10 @@ export function kimiArguments({ threadId, model }) {
 }
 
 /** The directory a saved Kimi session works in, or null when the session is unknown. */
-export function kimiSessionDirectory(launch, sessionId) {
-  const run = spawnSync(launch.command, [...launch.args, "session", "list", "--json", "--all", "--limit", "200"], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
-  });
+export async function kimiSessionDirectory(launch, sessionId) {
   try {
-    const sessions = JSON.parse(run.stdout ?? "[]");
+    const { stdout } = await probe(launch, ["session", "list", "--json", "--all", "--limit", "200"]);
+    const sessions = JSON.parse(stdout);
     if (!Array.isArray(sessions)) return null;
     return sessions.find((entry) => entry?.id === sessionId)?.workDir ?? null;
   } catch {

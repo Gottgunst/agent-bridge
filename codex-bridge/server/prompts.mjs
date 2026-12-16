@@ -61,15 +61,19 @@ const RUN_DELIVERABLE =
   "Write in the language of the {label}: what you changed and where, how you verified it, and what is left undone or needs a decision.";
 
 // A task the agent carries out itself, with the right to change files.
-export function runPrompt({ objective, context, paths, followUp, provider }) {
+export function runPrompt({ objective, context, paths, followUp, provider, allowNetwork }) {
   const persona = `${WRITABLE}${sandboxNote(provider)}`;
+  const rules = provider === "kimi" && allowNetwork === false
+    ? `${RULES}
+- Network access is not granted for this task: work with what is on disk; do not fetch, download or install anything.`
+    : RULES;
   if (followUp) {
     return `${persona}
 
 # Role
 You are the executor in an ongoing conversation. The caller owns the decisions and reviews your work.
 ${section("Request", objective)}${section("Context", context)}
-${RULES}
+${rules}
 
 # Deliverable
 ${RUN_DELIVERABLE.replace("{label}", "Request")}`;
@@ -83,7 +87,7 @@ ${section("Task", objective)}${section("Context", context)}${section(
     "Where to start",
     paths?.length ? bulletList(paths) : "",
   )}
-${RULES}
+${rules}
 
 # Deliverable
 ${RUN_DELIVERABLE.replace("{label}", "Task")}`;

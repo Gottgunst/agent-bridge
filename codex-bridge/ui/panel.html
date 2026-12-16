@@ -736,27 +736,22 @@
     if (!status) {
       const message = state.errors.status ? t("readFailed", { message: state.errors.status }) : t("loading");
       $("status").innerHTML = strip("", '<span class="muted">' + esc(message) + "</span>");
-    } else if (!status.found) {
-      $("status").innerHTML = strip(
-        "strip-bad",
-        "<div><strong>" + esc(t("notFound")) + '</strong><div class="muted small">' + esc(status.message) + "</div></div>",
-      );
     } else {
       const login = status.loggedIn
         ? '<span class="muted">' + esc(status.login) + "</span>"
         : "<strong>" + esc(t("notLoggedIn")) + "</strong>";
+      const codexLine = status.found
+        ? '<div class="strip-text"><strong>Codex CLI</strong><span class="mono">' + esc(status.version) +
+          '</span><span class="faint">·</span>' + login + "</div>"
+        : "<div><strong>" + esc(t("notFound")) + '</strong><div class="muted small">' + esc(status.message) + "</div></div>";
       const kimi = status.providers?.kimi;
-      const kimiLine = !kimi
-        ? ""
-        : kimi.found
-          ? '<div class="strip-text"><strong>Kimi CLI</strong><span class="mono">' + esc(kimi.version) +
-            '</span><span class="faint">·</span><span class="muted">' + esc(t("kimiFound")) + "</span></div>"
-          : '<div class="strip-text"><strong>Kimi CLI</strong><span class="faint">·</span><span class="muted">' +
-            esc(t("kimiMissing")) + "</span></div>";
+      const kimiVersion = kimi?.version ? '<span class="mono">' + esc(kimi.version) + "</span>" : "";
+      const kimiHint = kimi?.found ? (kimi.error || t("kimiFound")) : t("kimiMissing");
+      const kimiLine = '<div class="strip-text"><strong>Kimi CLI</strong>' + kimiVersion +
+        '<span class="faint">·</span><span class="muted">' + esc(kimiHint) + "</span></div>";
       $("status").innerHTML = strip(
-        status.loggedIn ? "strip-ok" : "strip-warn",
-        '<div class="strip-text"><strong>Codex CLI</strong><span class="mono">' + esc(status.version) +
-          '</span><span class="faint">·</span>' + login + "</div>" + kimiLine,
+        status.found ? (status.loggedIn ? "strip-ok" : "strip-warn") : "strip-bad",
+        codexLine + kimiLine,
       );
     }
     renderDefaults();

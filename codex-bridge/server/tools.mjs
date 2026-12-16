@@ -37,6 +37,7 @@ const PROVIDER_LABELS = { codex: "Codex", kimi: "Kimi" };
 // Kimi Code model ids: the subscription aliases (kimi-code/…) and the bare platform-style names a user may
 // paste (kimi-k3.1-pro). A model that looks like this while the provider says codex is a caller's mistake.
 const KIMI_MODEL_PATTERN = /^(kimi-code\/|kimi-|k3)/i;
+const CODEX_MODEL_PATTERN = /^(gpt-|codex-)/i;
 const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 const SCOPES = ["uncommitted", "branch", "commit", "files"];
 // The server entry in .mcp.json allows 600000 ms per call, and progress notifications reset that timer.
@@ -151,7 +152,7 @@ function envDefaults(kind) {
 
 // What a kind runs with when the call names none: a choice saved from the panel wins, else the plugin
 // setting, else nothing — the provider defaults to codex, the model and effort to the CLI then picked by
-// itself. A saved null pins that: even the plugin setting yields.
+// itself. A saved null model or effort lets the CLI pick even when the plugin setting has a value.
 function defaultsFor(kind) {
   const env = envDefaults(kind);
   const stored = storedChoices()[kind];
@@ -163,7 +164,7 @@ function defaultsFor(kind) {
 }
 
 // The choices saved from the session panel live in a file of their own, so that codex_defaults can change them
-// without the ZCode settings screen. A saved field beats the plugin setting; null pins "let the CLI pick".
+// without the ZCode settings screen. A saved field beats the plugin setting.
 const BRIDGE_HOME = (process.env.CODEX_BRIDGE_HOME ?? "").trim() || path.join(os.homedir(), ".codex-bridge");
 const SETTINGS_FILE = path.join(BRIDGE_HOME, "settings.json");
 
@@ -176,7 +177,7 @@ function storedChoices() {
       const entry = parsed[kind];
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
       const saved = {};
-      if ("provider" in entry && (entry.provider === null || (typeof entry.provider === "string" && PROVIDERS.includes(entry.provider)))) {
+      if (typeof entry.provider === "string" && PROVIDERS.includes(entry.provider)) {
         saved.provider = entry.provider;
       }
       if ("model" in entry && (entry.model === null || typeof entry.model === "string")) saved.model = entry.model;
@@ -231,7 +232,8 @@ async function settleChoice(kind, args) {
   const askedModel = text(args, "model");
   const askedEffort = choice(args, "effort", EFFORTS);
   const provider = askedProvider ?? defaults.provider ?? "codex";
-  const model = askedModel ?? defaults.model;
+  // A foreign default model is dropped below, so the model stays mutable.
+  let model = askedModel ?? defaults.model;
   const effort = askedEffort ?? defaults.effort;
   // Names the place the user has to fix when a value turns out to be unusable.
   const blamed = (field, asked) => {
@@ -249,19 +251,26 @@ async function settleChoice(kind, args) {
       `${blamed("Effort", askedEffort)} has the effort "${effort}", which is not known. Choose one of: ${EFFORTS.join(", ")}.`,
     );
   }
-  if (provider === "codex" && model && KIMI_MODEL_PATTERN.test(model)) {
+  const notes = [];
+  // A default model of the other provider is not the user's choice for this one: dropped with a note, the way
+  // a provider switch clears it. An explicitly named foreign model stays a refusal — that is the caller's mistake.
+  if (!askedModel && model && provider === "codex" && KIMI_MODEL_PATTERN.test(model)) {
+    notes.push(`The default model "${model}" belongs to Kimi and is ignored for Codex; Codex picks its own.`);
+    model = null;
+  } else if (!askedModel && model && provider === "kimi" && CODEX_MODEL_PATTERN.test(model)) {
+    notes.push(`The default model "${model}" belongs to Codex and is ignored for Kimi; Kimi picks its own.`);
+    model = null;
+  } else if (provider === "codex" && askedModel && KIMI_MODEL_PATTERN.test(askedModel)) {
     throw new ToolError(
       `${blamed("Model", askedModel)} names "${model}", which is a Kimi Code model. ` +
         `Pass provider "kimi", or call kimi_plan, kimi_review or kimi_run.`,
     );
-  }
-  if (provider === "kimi" && model && /^gpt-|^codex-/i.test(model)) {
+  } else if (provider === "kimi" && askedModel && CODEX_MODEL_PATTERN.test(askedModel)) {
     throw new ToolError(
       `${blamed("Model", askedModel)} names "${model}", which is a Codex model. ` +
         `Pass provider "codex", or call codex_plan, codex_review or codex_run.`,
     );
   }
-  const notes = [];
   const { models } = await providerCatalog(provider);
   if (models) {
     const selectable = models.filter((entry) => !entry.hidden);
@@ -311,7 +320,14 @@ async function defaultChoices(models) {
     const effort = saved("effort") ? stored.effort : env.effort ?? configOf.effort ?? null;
     const entry = catalogOf.models?.find((item) => item.id === model && !item.hidden) ?? null;
     const warnings = [];
-    if (model && catalogOf.models && !entry) warnings.push(`this model is not available to ${PROVIDER_LABELS[provider]}`);
+    // A default of the other provider is ignored the way settleChoice drops it: named, not fatal.
+    if (model && provider === "codex" && KIMI_MODEL_PATTERN.test(model)) {
+      warnings.push(`this default model belongs to Kimi and is ignored here`);
+    } else if (model && provider === "kimi" && CODEX_MODEL_PATTERN.test(model)) {
+      warnings.push(`this default model belongs to Codex and is ignored here`);
+    } else if (model && catalogOf.models && !entry) {
+      warnings.push(`this model is not available to ${PROVIDER_LABELS[provider]}`);
+    }
     if (effort && provider === "codex" && entry && !entry.efforts.includes(effort)) {
       warnings.push(`model ${model} does not support this effort`);
     }
@@ -703,8 +719,8 @@ async function perform(job, launch, outputFile, scratch) {
     argv,
     input,
     timeoutMs: job.timeoutMs,
-    onEvent: (event) => observe(job, event),
-    onLine: (event) => observeKimi(job, event),
+    onEvent: job.provider === "codex" ? (event) => observe(job, event) : undefined,
+    onLine: job.provider === "kimi" ? (event) => observeKimi(job, event) : undefined,
   });
   job.stop = run.cancel;
   if (job.cancelWanted) run.cancel();
@@ -721,7 +737,14 @@ async function perform(job, launch, outputFile, scratch) {
     return "failed";
   }
   if (outcome.exitCode !== 0) {
-    job.error ||= `${agent} exited with code ${outcome.exitCode}.`;
+    const exit = `${agent} exited with code ${outcome.exitCode}.`;
+    if (job.provider === "kimi") {
+      job.error = exit + (outcome.stderr ? `\n\n${outcome.stderr}` : "");
+      // The result adds stderr separately when it has not already been folded into the error.
+      job.stderr = "";
+    } else {
+      job.error ||= exit;
+    }
     return "failed";
   }
   job.message = (job.provider === "codex" ? await readLastMessage(outputFile) : null) ?? job.message;
@@ -736,9 +759,9 @@ async function perform(job, launch, outputFile, scratch) {
 // trailing meta line, commands are tool calls followed by their results, and the final message is the last
 // assistant line with text.
 function observeKimi(job, event) {
-  if (event.role === "meta" && event.type === "session.resume_hint") {
-    job.threadId = event.session_id ?? job.threadId;
-    if (job.kind === "run" && job.threadId) threadDirectories.set(job.threadId, job.spec.cwd);
+  if (event.role === "meta" && event.type === "session.resume_hint" && typeof event.session_id === "string" && event.session_id) {
+    job.threadId = event.session_id;
+    if (job.kind === "run") threadDirectories.set(job.threadId, job.spec.cwd);
   }
   if (event.role === "meta" && event.type === "turn.step.retrying") {
     job.activity = `retrying after ${event.error_name ?? "an error"}: ${event.error_message ?? "unknown"}`;
@@ -956,6 +979,7 @@ export function jobView(job, { result = false } = {}) {
     elapsedSeconds: elapsedSeconds(job),
     commands: job.commands,
     activity: job.status === "running" ? job.activity : null,
+    notes: job.notes?.length ? job.notes : null,
     usageBefore: windowPercents(job.usageBefore),
     usageAfter: windowPercents(job.usageAfter),
     tokens: job.usage?.input_tokens
@@ -1007,14 +1031,14 @@ function format(job) {
     job.status === "completed"
       ? job.message
       : [job.error, job.stderr].filter(Boolean).join("\n\n");
-  const hints = [
-    job.status === "completed" && job.kind === "plan" && job.threadId
-      ? `Pass this ${marker}_id to ${job.provider === "kimi" ? "kimi_plan" : "codex_plan"} to refine the plan in the same conversation.`
-      : null,
-    job.status === "completed" && job.kind === "run" && job.threadId
-      ? `Pass this ${marker}_id to ${job.provider === "kimi" ? "kimi_run" : "codex_run"} to continue in the same directory.`
-      : null,
-  ].filter(Boolean);
+  let hint = "";
+  if (job.status === "completed" && job.threadId && (job.kind === "plan" || job.kind === "run")) {
+    const target = job.provider === "kimi"
+      ? `thread_id (Kimi's session id) to kimi_${job.kind}`
+      : `thread_id to codex_${job.kind} with provider "codex"`;
+    const purpose = job.kind === "plan" ? "refine the plan in the same conversation" : "continue in the same directory";
+    hint = `\n\nPass this ${target} to ${purpose}.`;
+  }
   const changes = job.changes ? `\n\nChanges:\n${describeChanges(job)}` : "";
   const sandbox = job.sandboxBlocked ? `\n\n${sandboxNote(job)}` : "";
   const notes = job.notes?.length ? `\n\nNote: ${job.notes.join(" ")}` : "";
@@ -1022,7 +1046,7 @@ function format(job) {
   // Kimi has no headless usage report, so its jobs carry no plan-usage line at all.
   const usage = job.ran && job.provider === "codex" ? `\n\n${usageSummary(job.usageBefore, job.usageAfter)}` : "";
   return textResult(
-    `${meta}.${body ? `\n\n${body}` : ""}${changes}${hints.length ? `\n\n${hints.join(" ")}` : ""}${sandbox}${notes}${usage}`,
+    `${meta}.${body ? `\n\n${body}` : ""}${changes}${hint}${sandbox}${notes}${usage}`,
     job.status !== "completed",
     data,
   );
@@ -1314,6 +1338,7 @@ async function startRun(args, context) {
       paths: threadId ? undefined : list(args, "paths"),
       followUp: Boolean(threadId),
       provider,
+      allowNetwork,
     }),
     prepare,
   });
@@ -1345,7 +1370,9 @@ const TOOLS = [
       } else {
         lines.push(`Codex CLI: ${status.message}`);
       }
-      if (kimi.found) {
+      if (kimi.error) {
+        lines.push(`Kimi Code CLI ${kimi.version ?? "(no version)"} found via ${kimi.source}, but it does not run: ${kimi.error}`);
+      } else if (kimi.found) {
         lines.push(
           `Kimi Code CLI ${kimi.version ?? "(version unknown)"} found via ${kimi.source}.`,
           "Login state is not visible headless; a failed Kimi job names login problems. Run `kimi login` once to authenticate.",
@@ -1394,8 +1421,9 @@ const TOOLS = [
               efforts: entry.efforts,
             }))
         : null;
-      return textResult(lines.join("\n"), status.found && !status.loggedIn, {
+      return textResult(lines.join("\n"), status.found ? !status.loggedIn : !kimi.found, {
         found: status.found,
+        message: status.found ? null : status.message,
         loggedIn: status.loggedIn,
         version: status.version ?? null,
         source: status.source ?? null,
@@ -1416,6 +1444,7 @@ const TOOLS = [
             version: kimi.version ?? null,
             source: kimi.source ?? null,
             login: kimi.found ? kimi.login : null,
+            error: kimi.error ?? null,
             models: kimi.found
               ? KIMI_CATALOG.map((entry) => ({
                   id: entry.id,
@@ -1515,7 +1544,8 @@ const TOOLS = [
     description:
       "Show or change the provider, model and reasoning effort that planning, review and execution use by default. " +
       "Without arguments it reports all three choices; with kind alone, that one. With kind and a provider, model and/or " +
-      "effort it saves the choice, checked against the model list of that provider; a null hands that field back to the CLI. " +
+      "effort it saves the choice, checked against the model list of that provider. A null provider falls back to the plugin setting; " +
+      "a null model or effort lets the CLI pick. " +
       "reset: true drops the saved choice, so the plugin settings rule again. The session panel saves its dropdowns " +
       "here, and a saved choice survives sessions and beats the plugin settings.",
     inputSchema: {
@@ -1833,7 +1863,7 @@ const TOOLS = [
         },
         allow_network: {
           type: "boolean",
-          description: "Let Kimi reach the network, for example to install dependencies. Default false.",
+          description: "Allow network access, for example to install dependencies. For Kimi this controls a prompt instruction rather than a sandbox setting. Default false.",
         },
         commit: {
           type: "boolean",
@@ -1947,9 +1977,11 @@ async function settleDefaults(args) {
     } else {
       // The values must hold water before they are saved, the way settleChoice checks them before a job.
       const saved = { ...storedChoices()[kind] };
-      if (askedProvider !== undefined) saved.provider = askedProvider;
+      if (askedProvider === null) delete saved.provider;
+      else if (askedProvider !== undefined) saved.provider = askedProvider;
+      const env = envDefaults(kind);
       // The provider decides which list validates the model and the effort; the same chain as settleChoice resolves.
-      const provider = saved.provider ?? envDefaults(kind).provider ?? "codex";
+      const provider = saved.provider ?? env.provider ?? "codex";
       const { models } = await providerCatalog(provider);
       const selectable = models?.filter((entry) => !entry.hidden) ?? null;
       if (askedModel !== undefined) {
@@ -1960,10 +1992,15 @@ async function settleDefaults(args) {
           `The model "${saved.model}" is not available to ${PROVIDER_LABELS[provider]}. Choose one of: ${selectable.map((entry) => entry.id).join(", ")}.`,
         );
       }
+      const otherModelPattern = provider === "kimi" ? CODEX_MODEL_PATTERN : KIMI_MODEL_PATTERN;
+      if (!("model" in saved) && env.model && otherModelPattern.test(env.model)) {
+        saved.model = null;
+        warnings.push(`the plugin setting model "${env.model}" does not fit ${PROVIDER_LABELS[provider]}; the saved choice clears the model (the CLI picks)`);
+      }
       if (askedEffort !== undefined) saved.effort = askedEffort;
       if (saved.effort && selectable) {
         const configured = provider === "kimi" ? await kimiDefaults() : await codexDefaults();
-        const resolved = "model" in saved ? saved.model : envDefaults(kind).model;
+        const resolved = "model" in saved ? saved.model : env.model;
         const chosen = resolved ?? configured.model ?? models.find((entry) => entry.isDefault)?.id;
         const entry = chosen ? selectable.find((item) => item.id === chosen) : null;
         // The effort is checked against the model only where it is actually passed: Kimi takes it from its config.
@@ -1983,7 +2020,7 @@ async function settleDefaults(args) {
             `The saved model "${saved.model}" is a Kimi Code model and does not fit provider "codex". Save a Codex model or reset the model.`,
           );
         }
-        if (provider === "kimi" && /^gpt-|^codex-/i.test(saved.model)) {
+        if (provider === "kimi" && CODEX_MODEL_PATTERN.test(saved.model)) {
           throw new ToolError(
             `The saved model "${saved.model}" is a Codex model and does not fit provider "kimi". Save a Kimi model or reset the model.`,
           );
@@ -1991,7 +2028,8 @@ async function settleDefaults(args) {
       }
       if (!selectable) warnings.push("the model list is unavailable, so the values are saved unchecked");
       const all = storedChoices();
-      all[kind] = saved;
+      if (Object.keys(saved).length) all[kind] = saved;
+      else delete all[kind];
       saveStoredChoices(all);
     }
   }

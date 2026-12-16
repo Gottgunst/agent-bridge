@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, jobIdOf } from "./client.mjs";
-import { createRepository, standInEnvironment } from "./stand.mjs";
+import { createRepository, kimiLauncher, standInEnvironment } from "./stand.mjs";
 
 const plugin = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -206,6 +206,16 @@ try {
   check("the fix is left uncommitted next to the user's work", fixed.data.job.committed === false && /REVIEW-FIXES\.md/.test(fixed.data.job.changes ?? ""), JSON.stringify({ status: fixed.data?.job?.status, committed: fixed.data?.job?.committed, changes: fixed.data?.job?.changes }));
 
   console.log("kimi");
+  const spaced = mkdtempSync(path.join(scratch, "kimi launcher "));
+  const spacedClient = await connect({ env: { ...standIn, CODEX_BRIDGE_KIMI: kimiLauncher(spaced) } });
+  try {
+    const spacedStatus = await spacedClient.call("codex_status");
+    const kimi = spacedStatus.data?.providers?.kimi;
+    check("a kimi launcher in a path with spaces reports its version", kimi?.found === true && kimi.version === "2.10.1-fake", spacedStatus.text);
+  } finally {
+    spacedClient.close();
+    await spacedClient.exited;
+  }
   // The same jobs on the second provider, through the tools pinned to it and the saved provider of a kind.
   const kimiPlan = await call("kimi_plan", { objective: "Спланировать поддержку Kimi", cwd: work, wait_ms: 30000 });
   check(
@@ -215,6 +225,25 @@ try {
   );
   check("the kimi result carries no plan usage", kimiPlan.data.job.usageAfter === null && !kimiPlan.text.includes("Plan usage:"));
   check("the kimi text names the provider", kimiPlan.text.startsWith("Kimi plan finished"));
+  const kimiAuth = await call("kimi_plan", { objective: "FAKE:auth", cwd: work, wait_ms: 30000 });
+  check(
+    "a kimi login failure includes the reason from stderr",
+    kimiAuth.isError && kimiAuth.data?.job?.status === "failed" && kimiAuth.data.job.error?.includes("Not logged in"),
+    kimiAuth.text,
+  );
+  // A default model of the other provider is dropped with a note; an explicit one stays a refusal.
+  const foreignSaved = await call("codex_defaults", { kind: "review", model: "gpt-6.2-sol" });
+  const foreignIgnored = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
+  check(
+    "a foreign default model is ignored with a note",
+    foreignSaved.data.defaults[0].modelSource === "bridge panel" &&
+      foreignIgnored.data?.job?.status === "completed" &&
+      (foreignIgnored.data.job.notes ?? []).join(" ").includes("is ignored for Kimi"),
+    JSON.stringify({ error: foreignIgnored.data?.job?.error, notes: foreignIgnored.data?.job?.notes }),
+  );
+  await call("codex_defaults", { kind: "review", reset: true });
+  const foreignNamed = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], model: "gpt-6.2-sol", wait_ms: 0 });
+  check("a foreign model named explicitly is refused", foreignNamed.isError && foreignNamed.text.includes('provider "codex"'));
   const kimiResumed = await call("kimi_plan", { objective: "Уточни план Kimi", cwd: work, thread_id: kimiPlan.data.job.threadId, wait_ms: 30000 });
   check("a kimi follow-up resumes its session", kimiResumed.data?.job?.status === "completed" && kimiResumed.data.job.threadId === kimiPlan.data.job.threadId, kimiResumed.data?.job?.error ?? "");
   const kimiReview = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
