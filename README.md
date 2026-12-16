@@ -1,4 +1,4 @@
-# Codex Bridge
+# Agent Bridge
 
 [English](README.en.md) · **Русский**
 
@@ -15,7 +15,7 @@
 - **Субагенты** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` и их близнецы `kimi-*` уходят в фон и возвращают готовый отчёт; ревьюер проверяет замечания по коду.
 - **Без расхода квоты на сводку** — `codex_status`, `codex_usage`, `codex_defaults` и панель читают Codex через `app-server` и не тратят окна плана.
 
-![Панель Codex Bridge в ZCode: квота плана, модели по умолчанию, задания сессии](docs/screenshots/panel.png)
+![Панель Agent Bridge в ZCode: квота плана, модели по умолчанию, задания сессии](docs/screenshots/panel.png)
 
 *Панель рядом с сессией (тёмная тема ZCode): квота плана с таймерами, выбор моделей и усилий с указанием источника, подсказка по командам.*
 
@@ -24,8 +24,10 @@
 Нужны: [ZCode](https://zcode.ai), [Codex CLI](https://github.com/openai/codex) с выполненным `codex login` (подписка ChatGPT). Для второго провайдера — [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) с выполненным `kimi login`; без него всё остальное работает как раньше.
 
 1. Settings → Plugins → **Marketplace Sources** → добавить источник: URL этого репозитория (или локальный путь к нему).
-2. Marketplace → Personal → **Codex Bridge** → Install.
+2. Marketplace → Personal → **Agent Bridge** → Install.
 3. Начните новую сессию — появятся команды `/codex`, `/codex-plan`, `/codex-review`, `/codex-run`, `/codex-sub-*`, их близнецы `/kimi-*` и панель.
+
+**Переход с codex-bridge:** до версии 0.12 плагин назывался Codex Bridge. Удалите старый плагин, установите Agent Bridge из этого же источника и начните новую сессию: имена инструментов изменят префикс (`mcp__plugin_agent-bridge_agent-bridge__…`), а переменные окружения станут `AGENT_BRIDGE_*`. Сохранённые из панели выборы лежат в `~/.codex-bridge/settings.json` — перенесите их в `~/.agent-bridge/settings.json` (или задайте `AGENT_BRIDGE_HOME` на старый каталог), пока панель не сохранит новое.
 
 ## Быстрый старт
 
@@ -36,14 +38,14 @@
 - `/codex-sub-review …`, `/codex-sub-fix …` (и `/kimi-sub-*`) — то же через субагента: задание уходит в фон, отчёт приходит готовым.
 - `/codex` — сводка без расхода квоты: оба CLI, настройки, модели, задания.
 
-Подробности — в [codex-bridge/README.md](codex-bridge/README.md): инструменты, субагенты, настройки, как устроена панель и ограничения.
+Подробности — в [agent-bridge/README.md](agent-bridge/README.md): инструменты, субагенты, настройки, как устроена панель и ограничения.
 
 ## Разработка
 
-Тесты не требуют ключей и не расходуют квоту: сервер и страница проверяются против подставного Codex (`codex-bridge/tests/fake-codex.mjs`).
+Тесты не требуют ключей и не расходуют квоту: сервер и страница проверяются против подставного Codex (`agent-bridge/tests/fake-codex.mjs`).
 
 ```bash
-cd codex-bridge
+cd agent-bridge
 node tests/panel.mjs        # сервер: 46 проверок
 node tests/panel-page.mjs   # страница: 61 проверка на модели DOM под Node
 node tests/agents.mjs       # субагенты: 41 проверка; полный разбор — при заданном ZCODE_BUNDLE (путь к zcode.cjs вашей установки ZCode)

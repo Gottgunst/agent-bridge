@@ -1,4 +1,4 @@
-# Codex Bridge
+# Agent Bridge
 
 **Русский** · [English](README.en.md)
 
@@ -13,7 +13,7 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 - **Eight subagents** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` and their `kimi-*` twins run long work in the background and return a finished report; the reviewer checks every finding against the code.
 - **Quota-free summaries** — `codex_status`, `codex_usage`, `codex_defaults` and the panel talk to Codex through `app-server` and never spend plan windows.
 
-![The Codex Bridge panel in ZCode: plan quota, model defaults, session jobs](docs/screenshots/panel.png)
+![The Agent Bridge panel in ZCode: plan quota, model defaults, session jobs](docs/screenshots/panel.png)
 
 *The panel next to a session (ZCode dark theme): plan quota with timers, model and effort pickers with their source, a command hint.*
 
@@ -22,8 +22,10 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 You need [ZCode](https://zcode.ai) and the [Codex CLI](https://github.com/openai/codex) logged in with ChatGPT (a ChatGPT subscription). For the second provider — the [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) with `kimi login`; without it everything else works as before.
 
 1. Settings → Plugins → **Marketplace Sources** → add this repository's URL (or a local path to it) as a source.
-2. Marketplace → Personal → **Codex Bridge** → Install.
+2. Marketplace → Personal → **Agent Bridge** → Install.
 3. Start a new session — the `/codex`, `/codex-plan`, `/codex-review`, `/codex-run`, `/codex-sub-*` commands, their `/kimi-*` twins and the panel appear.
+
+**Migrating from codex-bridge:** before 0.12 the plugin was called Codex Bridge. Remove the old plugin, install Agent Bridge from the same source, and start a new session: tool names change their prefix (`mcp__plugin_agent-bridge_agent-bridge__…`) and the environment variables become `AGENT_BRIDGE_*`. The choices saved from the panel live in `~/.codex-bridge/settings.json` — move that file to `~/.agent-bridge/settings.json` (or point `AGENT_BRIDGE_HOME` at the old directory) before the panel saves anew.
 
 ## Quick start
 
@@ -34,14 +36,14 @@ You need [ZCode](https://zcode.ai) and the [Codex CLI](https://github.com/openai
 - `/codex-sub-review …`, `/codex-sub-fix …` (and `/kimi-sub-*`) — the same through a subagent: the job runs in the background and returns a finished report.
 - `/codex` — a one-call summary that costs no quota: both CLIs, settings, models, session jobs.
 
-The full documentation — tools, subagents, settings, how the panel works and the limitations — lives in [codex-bridge/README.en.md](codex-bridge/README.en.md).
+The full documentation — tools, subagents, settings, how the panel works and the limitations — lives in [agent-bridge/README.en.md](agent-bridge/README.en.md).
 
 ## Development
 
-The tests need no keys and spend no quota: the server and the page are checked against stand-ins for the CLIs (`codex-bridge/tests/fake-codex.mjs`, `codex-bridge/tests/fake-kimi.mjs`).
+The tests need no keys and spend no quota: the server and the page are checked against stand-ins for the CLIs (`agent-bridge/tests/fake-codex.mjs`, `agent-bridge/tests/fake-kimi.mjs`).
 
 ```bash
-cd codex-bridge
+cd agent-bridge
 node tests/panel.mjs        # server: 46+ checks
 node tests/panel-page.mjs   # page: 61 checks on a small DOM model under Node
 node tests/agents.mjs       # subagents: full checks with ZCODE_BUNDLE pointing at your zcode.cjs

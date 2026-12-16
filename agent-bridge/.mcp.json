@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "agent-bridge": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/index.mjs"],
+      "env": {
+        "AGENT_BRIDGE_PLAN_PROVIDER": "${user_config.planProvider}",
+        "AGENT_BRIDGE_PLAN_MODEL": "${user_config.planModel}",
+        "AGENT_BRIDGE_PLAN_EFFORT": "${user_config.planEffort}",
+        "AGENT_BRIDGE_REVIEW_PROVIDER": "${user_config.reviewProvider}",
+        "AGENT_BRIDGE_REVIEW_MODEL": "${user_config.reviewModel}",
+        "AGENT_BRIDGE_REVIEW_EFFORT": "${user_config.reviewEffort}",
+        "AGENT_BRIDGE_RUN_PROVIDER": "${user_config.runProvider}",
+        "AGENT_BRIDGE_RUN_MODEL": "${user_config.runModel}",
+        "AGENT_BRIDGE_RUN_EFFORT": "${user_config.runEffort}"
+      },
+      "timeoutMs": 600000
+    }
+  }
+}

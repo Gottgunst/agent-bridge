@@ -1,12 +1,12 @@
 {
-  "name": "codex-bridge-community",
+  "name": "agent-bridge-community",
   "plugins": [
     {
-      "name": "codex-bridge",
-      "source": "./codex-bridge",
+      "name": "agent-bridge",
+      "source": "./agent-bridge",
       "version": "0.11.0",
-      "description": "Delegate planning, code review and execution to Codex CLI through the existing ChatGPT login, with a panel for plan quota, model defaults and jobs, and subagents that hand work to Codex.",
-      "displayName": "Codex Bridge"
+      "description": "Delegate planning, code review and execution to Codex CLI or Kimi Code CLI through your existing logins (no API keys), with a panel for plan quota, provider and model defaults, live jobs, and subagents that hand work to either agent in the background.",
+      "displayName": "Agent Bridge"
     }
   ]
 }
