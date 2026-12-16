@@ -212,7 +212,8 @@ try {
   const selectOf = (kind, field) =>
     byId(opened, "defaults").querySelectorAll("select").find((select) => select.dataset.kind === kind && select.dataset.field === field);
   const valuesOf = (select) => select.options.map((option) => option.value).join(",");
-  check("a row with two dropdowns for every kind", rows.length === 3 && byId(opened, "defaults").querySelectorAll("select").length === 6);
+  check("a row with three dropdowns for every kind", rows.length === 3 && byId(opened, "defaults").querySelectorAll("select").length === 9);
+  check("the provider dropdowns hold codex", ["plan", "review", "run"].every((kind) => selectOf(kind, "provider").value === "codex"));
   check("the plan dropdowns hold the codex config's choice", selectOf("plan", "model").value === "gpt-6.2-sol" && selectOf("plan", "effort").value === "medium", text(rows[0]));
   check("the review dropdowns hold the plugin settings' choice", selectOf("review", "model").value === "gpt-6-luna" && selectOf("review", "effort").value === "low", text(rows[1]));
   check("the model list offers every model plus the codex default", valuesOf(selectOf("plan", "model")) === ",gpt-6.3-astra,gpt-6.2-sol,gpt-6-luna", valuesOf(selectOf("plan", "model")));
@@ -253,6 +254,22 @@ try {
     selectOf("plan", "model").value === "gpt-6.2-sol" && !byId(opened, "defaults").querySelector('button[data-act="reset"]'),
     text(byId(opened, "defaults")),
   );
+
+  console.log("switching a kind to kimi");
+  const planProvider = selectOf("plan", "provider");
+  planProvider.value = "kimi";
+  planProvider.dispatchEvent({ type: "change" });
+  await waitFor(() => /kimi-code\/kimi-for-coding/.test(text(byId(opened, "defaults"))), "the kimi models");
+  check(
+    "a provider switch rebuilds the model list",
+    selectOf("plan", "provider").value === "kimi" &&
+      valuesOf(selectOf("plan", "model")).includes(
+        "kimi-code/kimi-for-coding,kimi-code/kimi-for-coding-highspeed,kimi-code/k3.1-pro,kimi-code/k3.1-pro-highspeed",
+      ),
+    text(byId(opened, "defaults")),
+  );
+  click(byId(opened, "defaults").querySelector('button[data-act="reset"]'));
+  await waitFor(() => /gpt-6\.2-sol/.test(valuesOf(selectOf("plan", "model"))), "the codex models are back");
 
   console.log("a save against a slow status");
   const racing = openPage(client, { slowStatus: 250 });
@@ -417,7 +434,8 @@ try {
   const list = byId(empty, "jobs");
   check(
     "without jobs the list explains how to get one",
-    list.querySelectorAll("code").map(text).join(" ") === "/codex-plan /codex-review /codex-run",
+    list.querySelectorAll("code").map(text).join(" ") ===
+      "/codex-plan /codex-review /codex-run /kimi-plan /kimi-review /kimi-run",
     text(list),
   );
 
@@ -427,6 +445,8 @@ try {
   pages.push(limited);
   await waitFor(() => /Лимит плана достигнут/.test(text(byId(limited, "quota"))), "the blocked plan");
   check("a blocked plan is called out", /Лимит плана достигнут/.test(text(byId(limited, "quota"))));
+  // The status probe now also asks the second CLI for its version, so it may land after the quota read.
+  await waitFor(() => /вход не выполнен/.test(text(byId(limited, "status"))), "the missing login");
   check("and so is a missing login", /вход не выполнен/.test(text(byId(limited, "status"))) && Boolean(byId(limited, "status").querySelector(".strip-warn")), text(byId(limited, "status")));
 } catch (error) {
   failed += 1;

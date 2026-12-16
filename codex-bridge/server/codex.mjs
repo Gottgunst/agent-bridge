@@ -19,7 +19,7 @@ const PLATFORM_PACKAGE = TARGET_TRIPLE
 const STDERR_TAIL = 2000;
 
 // Set CODEX_BRIDGE_DEBUG=1 to trace how Codex is located; the trace goes to stderr, never to stdout.
-const debug = (message) => {
+export const debug = (message) => {
   if (process.env.CODEX_BRIDGE_DEBUG) process.stderr.write(`[codex-bridge] ${message}\n`);
 };
 
@@ -262,9 +262,11 @@ function stderrSummary(stderr) {
 
 /**
  * Runs Codex once. `input` is written to stdin, so prompts never cross a shell.
+ * `onEvent` receives the Codex event objects (those with a string `type`); `onLine` receives every JSON line
+ * of the stream, which is how the Kimi provider reads its own `role`-shaped lines.
  * The returned promise resolves with the outcome; `promise.cancel()` stops the process tree.
  */
-export function runCodex(launch, { cwd, argv, input, timeoutMs, onEvent, onProcess }) {
+export function runCodex(launch, { cwd, argv, input, timeoutMs, onEvent, onLine, onProcess }) {
   let child = null;
   let timer = null;
   let cancelRequested = false;
@@ -328,7 +330,9 @@ export function runCodex(launch, { cwd, argv, input, timeoutMs, onEvent, onProce
       } catch {
         return;
       }
-      if (event && typeof event === "object" && typeof event.type === "string") onEvent?.(event);
+      if (!event || typeof event !== "object") return;
+      onLine?.(event);
+      if (typeof event.type === "string") onEvent?.(event);
     }
   });
 

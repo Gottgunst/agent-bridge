@@ -10,6 +10,24 @@
   "agents": "./agents",
   "mcpServers": "./.mcp.json",
   "userConfig": {
+    "planProvider": {
+      "type": "string",
+      "title": "Провайдер для планирования",
+      "description": "Кто исполняет codex_plan по умолчанию: codex или kimi. Пусто — codex. Выбор из панели моста сильнее; kimi_plan всегда зовёт Kimi.",
+      "default": ""
+    },
+    "reviewProvider": {
+      "type": "string",
+      "title": "Провайдер для ревью",
+      "description": "Кто исполняет codex_review по умолчанию: codex или kimi. Пусто — codex. Выбор из панели моста сильнее; kimi_review всегда зовёт Kimi.",
+      "default": ""
+    },
+    "runProvider": {
+      "type": "string",
+      "title": "Провайдер для исполнения",
+      "description": "Кто исполняет codex_run по умолчанию: codex или kimi. Пусто — codex. Выбор из панели моста сильнее; kimi_run всегда зовёт Kimi.",
+      "default": ""
+    },
     "planModel": {
       "type": "string",
       "title": "Модель для планирования",

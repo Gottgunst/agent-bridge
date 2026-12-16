@@ -1,4 +1,5 @@
-// Tool definitions and the job registry of the Codex bridge.
+// Tool definitions and the job registry of the bridge. Codex is the primary provider; Kimi Code CLI is the
+// second one, selected per call, per task kind or by the kimi_* tools of the same surface.
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,10 +7,19 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { codexStatus, readLastMessage, resolveCodex, runCodex } from "./codex.mjs";
+import {
+  KIMI_CATALOG,
+  kimiArguments,
+  kimiDefaults,
+  kimiSessionDirectory,
+  kimiStatus,
+  resolveKimi,
+} from "./kimi.mjs";
 import { accountUsage, codexDefaults, modelCatalog, threadDirectory } from "./catalog.mjs";
 import {
   describeScope,
   filesReviewPrompt,
+  guidedReviewPrompt,
   planPrompt,
   reviewInstructions,
   runPrompt,
@@ -22,6 +32,11 @@ export const SERVER_INFO = { name: manifest.name, version: manifest.version };
 
 const KINDS = ["plan", "review", "run"];
 const KIND_LABELS = { plan: "planning", review: "review", run: "execution" };
+const PROVIDERS = ["codex", "kimi"];
+const PROVIDER_LABELS = { codex: "Codex", kimi: "Kimi" };
+// Kimi Code model ids: the subscription aliases (kimi-code/…) and the bare platform-style names a user may
+// paste (kimi-k3.1-pro). A model that looks like this while the provider says codex is a caller's mistake.
+const KIMI_MODEL_PATTERN = /^(kimi-code\/|kimi-|k3)/i;
 const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 const SCOPES = ["uncommitted", "branch", "commit", "files"];
 // The server entry in .mcp.json allows 600000 ms per call, and progress notifications reset that timer.
@@ -109,16 +124,20 @@ const shortened = (value) => {
   return flat.length > ACTIVITY_LENGTH ? `${flat.slice(0, ACTIVITY_LENGTH - 1)}…` : flat;
 };
 
-// --- Plugin settings and the model catalog -------------------------------------------------------
+// --- Plugin settings and the model catalogs ------------------------------------------------------
 
 // Defaults per task kind come from the plugin settings in ZCode (Settings → Plugins → Codex Bridge).
-// .mcp.json hands them over as CODEX_BRIDGE_<KIND>_MODEL and CODEX_BRIDGE_<KIND>_EFFORT; empty means "leave it to Codex".
-// The titles are the ones the user sees in the plugin settings.
+// .mcp.json hands them over as CODEX_BRIDGE_<KIND>_PROVIDER, CODEX_BRIDGE_<KIND>_MODEL and
+// CODEX_BRIDGE_<KIND>_EFFORT; empty means "leave it to the CLI". The titles are the ones the user sees in the
+// plugin settings.
 const SETTING_TITLES = {
+  planProvider: "Провайдер для планирования",
   planModel: "Модель для планирования",
   planEffort: "Усилие для планирования",
+  reviewProvider: "Провайдер для ревью",
   reviewModel: "Модель для ревью",
   reviewEffort: "Усилие для ревью",
+  runProvider: "Провайдер для исполнения",
   runModel: "Модель для исполнения",
   runEffort: "Усилие для исполнения",
 };
@@ -126,22 +145,25 @@ const SETTING_TITLES = {
 function envDefaults(kind) {
   const prefix = `CODEX_BRIDGE_${kind.toUpperCase()}_`;
   const setting = (suffix) => (process.env[prefix + suffix] ?? "").trim() || null;
-  return { model: setting("MODEL"), effort: setting("EFFORT") };
+  const provider = setting("PROVIDER");
+  return { provider: provider && PROVIDERS.includes(provider) ? provider : null, model: setting("MODEL"), effort: setting("EFFORT") };
 }
 
-// The model and effort a kind runs with when the call names none: a choice saved from the panel wins, else the
-// plugin setting, else nothing — Codex then picks by itself. A saved null pins that: even the plugin setting yields.
+// What a kind runs with when the call names none: a choice saved from the panel wins, else the plugin
+// setting, else nothing — the provider defaults to codex, the model and effort to the CLI then picked by
+// itself. A saved null pins that: even the plugin setting yields.
 function defaultsFor(kind) {
   const env = envDefaults(kind);
   const stored = storedChoices()[kind];
   return {
+    provider: stored && "provider" in stored ? stored.provider : env.provider,
     model: stored && "model" in stored ? stored.model : env.model,
     effort: stored && "effort" in stored ? stored.effort : env.effort,
   };
 }
 
 // The choices saved from the session panel live in a file of their own, so that codex_defaults can change them
-// without the ZCode settings screen. A saved field beats the plugin setting; null pins "let Codex pick".
+// without the ZCode settings screen. A saved field beats the plugin setting; null pins "let the CLI pick".
 const BRIDGE_HOME = (process.env.CODEX_BRIDGE_HOME ?? "").trim() || path.join(os.homedir(), ".codex-bridge");
 const SETTINGS_FILE = path.join(BRIDGE_HOME, "settings.json");
 
@@ -154,6 +176,9 @@ function storedChoices() {
       const entry = parsed[kind];
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
       const saved = {};
+      if ("provider" in entry && (entry.provider === null || (typeof entry.provider === "string" && PROVIDERS.includes(entry.provider)))) {
+        saved.provider = entry.provider;
+      }
       if ("model" in entry && (entry.model === null || typeof entry.model === "string")) saved.model = entry.model;
       if ("effort" in entry && (entry.effort === null || typeof entry.effort === "string")) saved.effort = entry.effort;
       if (Object.keys(saved).length) clean[kind] = saved;
@@ -185,14 +210,27 @@ async function currentCatalog() {
   return catalog;
 }
 
+// The Kimi list is static, so it never fails and never needs a cache; the shape matches the Codex catalog.
+const kimiCatalog = () => ({ models: KIMI_CATALOG, error: null });
+
+/** The model list a provider validates names against. */
+async function providerCatalog(provider) {
+  if (provider === "kimi") return kimiCatalog();
+  return currentCatalog();
+}
+
 /**
- * The model and effort a job runs with: the call's arguments, else the plugin settings, else whatever Codex
- * picks by itself. Codex accepts an effort the model does not support without a word, so the bridge refuses it.
+ * The provider, model and effort a job runs with: the call's arguments, else the plugin settings, else the
+ * CLI's own choice. A model that belongs to the other provider is refused with a hint, and so is an effort
+ * the model does not support: Codex accepts one without a word, and a mistyped Kimi alias would silently
+ * fall back to another model.
  */
 async function settleChoice(kind, args) {
   const defaults = defaultsFor(kind);
+  const askedProvider = choice(args, "provider", PROVIDERS);
   const askedModel = text(args, "model");
   const askedEffort = choice(args, "effort", EFFORTS);
+  const provider = askedProvider ?? defaults.provider ?? "codex";
   const model = askedModel ?? defaults.model;
   const effort = askedEffort ?? defaults.effort;
   // Names the place the user has to fix when a value turns out to be unusable.
@@ -204,60 +242,90 @@ async function settleChoice(kind, args) {
     }
     return `The plugin setting "${SETTING_TITLES[kind + field]}"`;
   };
-  if (!model && !effort) return { model, effort };
+  if (!model && !effort) return { provider, model, effort, notes: [] };
 
   if (effort && !EFFORTS.includes(effort)) {
     throw new ToolError(
       `${blamed("Effort", askedEffort)} has the effort "${effort}", which is not known. Choose one of: ${EFFORTS.join(", ")}.`,
     );
   }
-  const { models } = await currentCatalog();
+  if (provider === "codex" && model && KIMI_MODEL_PATTERN.test(model)) {
+    throw new ToolError(
+      `${blamed("Model", askedModel)} names "${model}", which is a Kimi Code model. ` +
+        `Pass provider "kimi", or call kimi_plan, kimi_review or kimi_run.`,
+    );
+  }
+  if (provider === "kimi" && model && /^gpt-|^codex-/i.test(model)) {
+    throw new ToolError(
+      `${blamed("Model", askedModel)} names "${model}", which is a Codex model. ` +
+        `Pass provider "codex", or call codex_plan, codex_review or codex_run.`,
+    );
+  }
+  const notes = [];
+  const { models } = await providerCatalog(provider);
   if (models) {
     const selectable = models.filter((entry) => !entry.hidden);
     if (model && !selectable.some((entry) => entry.id === model)) {
       const ids = selectable.map((entry) => entry.id).join(", ");
       throw new ToolError(
-        `${blamed("Model", askedModel)} has the model "${model}", which is not available to this account. Choose one of: ${ids}.`,
+        `${blamed("Model", askedModel)} has the model "${model}", which is not available to ${PROVIDER_LABELS[provider]}. Choose one of: ${ids}.`,
       );
     }
-    const chosen = model ?? (await codexDefaults()).model ?? models.find((entry) => entry.isDefault)?.id;
+    const configured = provider === "kimi" ? await kimiDefaults() : await codexDefaults();
+    const chosen = model ?? configured.model ?? models.find((entry) => entry.isDefault)?.id;
     const entry = selectable.find((item) => item.id === chosen);
-    if (effort && entry && !entry.efforts.includes(effort)) {
+    // The effort is checked against the model only where it is actually passed: Kimi takes it from its config.
+    if (effort && provider === "codex" && entry && !entry.efforts.includes(effort)) {
       throw new ToolError(
         `${blamed("Effort", askedEffort)} has the effort "${effort}", which model ${chosen} does not support. Its efforts: ${entry.efforts.join(", ")}.`,
       );
     }
   }
-  return { model, effort };
+  // Kimi takes the effort from the [thinking] section of its config; the CLI has no effort flag to pass.
+  if (provider === "kimi" && effort) {
+    notes.push(
+      `Kimi has no effort flag: the effort stays what ~/.kimi-code/config.toml sets in [thinking], not "${effort}".`,
+    );
+  }
+  return { provider, model, effort, notes };
 }
 
-// What each kind of task runs with when a call names no model or effort: null means Codex decides by itself.
+// What each kind of task runs with when a call names nothing: null means the CLI decides by itself.
 async function defaultChoices(models) {
   const configured = await codexDefaults();
+  const kimiConfigured = await kimiDefaults();
   const choices = [];
   for (const kind of KINDS) {
     const env = envDefaults(kind);
     const stored = storedChoices()[kind];
     const saved = (field) => stored && field in stored;
-    // A value comes from the panel, else from the plugin settings, else from the Codex config, else from Codex itself.
+    const provider = saved("provider") ? stored.provider : env.provider ?? "codex";
+    const configOf = provider === "kimi" ? kimiConfigured : configured;
+    const catalogOf = provider === "kimi" ? { models: KIMI_CATALOG } : { models };
+    // A value comes from the panel, else from the plugin settings, else from the CLI config, else from the CLI itself.
     const source = (field, setting, config) =>
-      saved(field) ? "bridge panel" : setting ? "plugin settings" : config ? "Codex config" : null;
+      saved(field) ? "bridge panel" : setting ? "plugin settings" : config ? (provider === "kimi" ? "Kimi config" : "Codex config") : null;
     const model = saved("model")
       ? stored.model
-      : env.model ?? configured.model ?? models?.find((entry) => entry.isDefault)?.id ?? null;
-    const effort = saved("effort") ? stored.effort : env.effort ?? configured.effort ?? null;
-    const entry = models?.find((item) => item.id === model && !item.hidden) ?? null;
+      : env.model ?? configOf.model ?? catalogOf.models?.find((entry) => entry.isDefault)?.id ?? null;
+    const effort = saved("effort") ? stored.effort : env.effort ?? configOf.effort ?? null;
+    const entry = catalogOf.models?.find((item) => item.id === model && !item.hidden) ?? null;
     const warnings = [];
-    if (model && models && !entry) warnings.push("this model is not available to this account");
-    if (effort && entry && !entry.efforts.includes(effort)) {
+    if (model && catalogOf.models && !entry) warnings.push(`this model is not available to ${PROVIDER_LABELS[provider]}`);
+    if (effort && provider === "codex" && entry && !entry.efforts.includes(effort)) {
       warnings.push(`model ${model} does not support this effort`);
+    }
+    if (provider === "kimi" && effort) {
+      warnings.push("Kimi has no effort flag; the effort comes from its config [thinking]");
     }
     choices.push({
       kind,
+      provider,
+      providerSource: saved("provider") ? "bridge panel" : env.provider ? "plugin settings" : null,
       model,
       effort,
-      modelSource: source("model", env.model, configured.model),
-      effortSource: source("effort", env.effort, configured.effort),
+      modelSource: source("model", env.model, configOf.model),
+      effortSource: source("effort", env.effort, configOf.effort),
       warnings,
     });
   }
@@ -269,7 +337,9 @@ function describeDefaults(choices) {
   return choices.map((choice) => {
     const label = { plan: "Planning", review: "Review", run: "Execution" }[choice.kind];
     return (
-      `${label}: model ${choice.model ?? "the Codex default"}` +
+      `${label}: provider ${choice.provider}` +
+      `${choice.providerSource ? ` (${choice.providerSource})` : ""}, ` +
+      `model ${choice.model ?? "the CLI default"}` +
       `${choice.modelSource ? ` (${choice.modelSource})` : ""}, ` +
       `effort ${choice.effort ?? "the model default"}` +
       `${choice.effort && choice.effortSource ? ` (${choice.effortSource})` : ""}` +
@@ -431,7 +501,7 @@ function slugOf(value) {
 }
 
 /** A worktree on a new branch, started from the committed HEAD of the repository. */
-function createWorktree(repo, slug, key) {
+function createWorktree(repo, slug, key, provider) {
   const toplevel = repositoryOf(repo);
   if (!toplevel) {
     throw new ToolError(`"${repo}" is not a git repository, so a worktree cannot be created. Use where "in-place".`);
@@ -444,7 +514,7 @@ function createWorktree(repo, slug, key) {
       `"${toplevel}" has no commits yet, so there is nothing to branch a worktree from. Commit first, or use where "in-place".`,
     );
   }
-  const branch = `codex/${slug}-${key}`;
+  const branch = `${provider}/${slug}-${key}`;
   const worktree = path.join(WORKTREE_ROOT, `${path.basename(toplevel)}-${slug}-${key}`);
   mkdirSync(path.dirname(worktree), { recursive: true });
   git(toplevel, "worktree", "add", "-q", "-b", branch, worktree, baseCommit);
@@ -458,8 +528,9 @@ function createWorktree(repo, slug, key) {
 }
 
 const commitMessage = (job) => {
-  const subject = job.spec.objective.split(/\r?\n/)[0].trim().slice(0, 72) || "Codex task";
-  return `${subject}\n\nDelegated to Codex (${job.model ?? "the default model"}) through codex-bridge.\nThread: ${job.threadId ?? "unknown"}`;
+  const subject = job.spec.objective.split(/\r?\n/)[0].trim().slice(0, 72) || `${PROVIDER_LABELS[job.provider]} task`;
+  const marker = job.provider === "kimi" ? "Session" : "Thread";
+  return `${subject}\n\nDelegated to ${PROVIDER_LABELS[job.provider]} (${job.model ?? "the default model"}) through codex-bridge.\n${marker}: ${job.threadId ?? "unknown"}`;
 };
 
 // What the job left behind, from git's point of view. Only a successful run gets committed.
@@ -493,6 +564,7 @@ function collectChanges(job, status) {
 
 function describeChanges(job) {
   const place = job.place;
+  const tool = job.provider === "kimi" ? "kimi_review" : "codex_review";
   const lines = [];
   if (place) {
     const base = place.baseBranch ?? place.baseCommit?.slice(0, 7);
@@ -504,7 +576,7 @@ function describeChanges(job) {
   if (place && place.branch && job.changes.committed) {
     const base = place.baseBranch ?? place.baseCommit;
     const review = base
-      ? `review with codex_review (cwd = the worktree, scope "branch", base "${base}"); `
+      ? `review with ${tool} (cwd = the worktree, scope "branch", base "${base}"); `
       : "";
     lines.push(
       `Next: ${review}merge with: git -C "${place.repo}" merge ${place.branch}; ` +
@@ -529,6 +601,7 @@ function startJob(spec) {
   const job = {
     id: `cb-${serial}-${randomUUID().slice(0, 8)}`,
     kind: spec.kind,
+    provider: spec.provider ?? "codex",
     model: spec.model ?? null,
     spec,
     status: "queued",
@@ -540,6 +613,7 @@ function startJob(spec) {
     activity: null,
     sandboxBlocked: false,
     message: null,
+    notes: spec.notes ?? [],
     usage: null,
     usageBefore: null,
     usageAfter: null,
@@ -581,7 +655,7 @@ function pump() {
 }
 
 async function execute(job) {
-  const launch = await resolveCodex();
+  const launch = await (job.provider === "kimi" ? resolveKimi() : resolveCodex());
   // Scratch files stay outside the project so that a review never sees them as part of the change.
   const scratch = await mkdtemp(path.join(os.tmpdir(), "codex-bridge-"));
   job.scratch = scratch;
@@ -590,10 +664,11 @@ async function execute(job) {
     // An execution job first gets the directory it works in: a new worktree, or the directory of its thread.
     if (job.spec.prepare) await job.spec.prepare(job);
     // Read before Codex starts, so that the report can show what the job consumed. Reading costs no quota.
-    job.usageBefore = await planUsage({ maxAgeMs: USAGE_REUSE_MS });
+    // Kimi has no headless usage report, so its jobs skip the reading entirely.
+    job.usageBefore = job.provider === "codex" ? await planUsage({ maxAgeMs: USAGE_REUSE_MS }) : null;
     job.ran = true;
-    status = await perform(job, launch, path.join(scratch, "last-message.md"));
-    job.usageAfter = await planUsage();
+    status = await perform(job, launch, path.join(scratch, "last-message.md"), scratch);
+    job.usageAfter = job.provider === "codex" ? await planUsage() : null;
     if (job.kind === "run") {
       try {
         job.changes = collectChanges(job, status);
@@ -609,38 +684,81 @@ async function execute(job) {
   finish(job, status);
 }
 
-async function perform(job, launch, outputFile) {
+async function perform(job, launch, outputFile, scratch) {
+  const agent = PROVIDER_LABELS[job.provider];
+  // Codex reads its prompt from stdin; Kimi takes one argv value, so its prompt goes into a scratch file
+  // and the command line only names the file.
+  let argv;
+  let input = job.spec.input;
+  if (job.provider === "kimi") {
+    const taskFile = path.join(scratch, "task.md");
+    writeFileSync(taskFile, input, "utf8");
+    argv = job.spec.arguments(taskFile);
+    input = "";
+  } else {
+    argv = job.spec.arguments(outputFile);
+  }
   const run = runCodex(launch, {
     cwd: job.spec.cwd,
-    argv: job.spec.arguments(outputFile),
-    input: job.spec.input,
+    argv,
+    input,
     timeoutMs: job.timeoutMs,
     onEvent: (event) => observe(job, event),
+    onLine: (event) => observeKimi(job, event),
   });
   job.stop = run.cancel;
   if (job.cancelWanted) run.cancel();
   const outcome = await run;
   job.stderr = outcome.stderr;
-  if (WINDOWS_SANDBOX_FAILURE.test(outcome.stderr)) job.sandboxBlocked = true;
+  if (job.provider === "codex" && WINDOWS_SANDBOX_FAILURE.test(outcome.stderr)) job.sandboxBlocked = true;
   if (outcome.cancelRequested) return "cancelled";
   if (outcome.timedOut) {
-    job.error = `Codex did not finish within ${Math.round(job.timeoutMs / 1000)} s and was stopped.`;
+    job.error = `${agent} did not finish within ${Math.round(job.timeoutMs / 1000)} s and was stopped.`;
     return "timeout";
   }
   if (outcome.spawnError) {
-    job.error = `Codex could not be started: ${outcome.spawnError}`;
+    job.error = `${agent} could not be started: ${outcome.spawnError}`;
     return "failed";
   }
   if (outcome.exitCode !== 0) {
-    job.error ||= `Codex exited with code ${outcome.exitCode}.`;
+    job.error ||= `${agent} exited with code ${outcome.exitCode}.`;
     return "failed";
   }
-  job.message = (await readLastMessage(outputFile)) ?? job.message;
+  job.message = (job.provider === "codex" ? await readLastMessage(outputFile) : null) ?? job.message;
   if (!job.message) {
-    job.error ||= "Codex finished without a final message.";
+    job.error ||= `${agent} finished without a final message.`;
     return "failed";
   }
   return "completed";
+}
+
+// Kimi streams `role`-shaped lines rather than Codex's `type`-shaped events: the session id arrives in a
+// trailing meta line, commands are tool calls followed by their results, and the final message is the last
+// assistant line with text.
+function observeKimi(job, event) {
+  if (event.role === "meta" && event.type === "session.resume_hint") {
+    job.threadId = event.session_id ?? job.threadId;
+    if (job.kind === "run" && job.threadId) threadDirectories.set(job.threadId, job.spec.cwd);
+  }
+  if (event.role === "meta" && event.type === "turn.step.retrying") {
+    job.activity = `retrying after ${event.error_name ?? "an error"}: ${event.error_message ?? "unknown"}`;
+  }
+  if (event.role === "assistant" && Array.isArray(event.tool_calls)) {
+    for (const call of event.tool_calls) {
+      let command = call?.function?.name ?? "a tool";
+      try {
+        const parsed = JSON.parse(call?.function?.arguments ?? "{}");
+        if (typeof parsed?.command === "string") command = parsed.command;
+      } catch {
+        // The name stands in when the arguments are not a command object.
+      }
+      job.activity = commandSummary(command);
+    }
+  }
+  if (event.role === "tool") job.commands += 1;
+  if (event.role === "assistant" && typeof event.content === "string" && event.content) {
+    job.message = event.content;
+  }
 }
 
 // Codex runs its commands through a shell; only the command itself is worth showing.
@@ -753,7 +871,7 @@ function report(job, context) {
     params: {
       progressToken: context.progressToken,
       progress: elapsedSeconds(job),
-      message: `Codex ${job.kind} is ${liveState(job)}`,
+      message: `${PROVIDER_LABELS[job.provider]} ${job.kind} is ${liveState(job)}`,
     },
   });
 }
@@ -826,6 +944,7 @@ export function jobView(job, { result = false } = {}) {
   const view = {
     id: job.id,
     kind: job.kind,
+    provider: job.provider,
     status: job.status,
     model: job.model,
     title: job.spec.title,
@@ -862,19 +981,21 @@ export function jobView(job, { result = false } = {}) {
 }
 
 function format(job) {
-  const identity = `job ${job.id}${job.threadId ? `, thread ${job.threadId}` : ""}`;
+  const agent = PROVIDER_LABELS[job.provider];
+  const marker = job.provider === "kimi" ? "session" : "thread";
+  const identity = `job ${job.id}${job.threadId ? `, ${marker} ${job.threadId}` : ""}`;
   const worktree = job.place ? ` Worktree: ${job.place.worktree}.` : "";
   const data = { job: jobView(job, { result: true }) };
   if (job.status === "queued" || job.status === "running") {
     return textResult(
-      `Codex ${job.kind} is ${liveState(job)} (${identity}).${worktree} Call codex_job with this job_id to wait for the result.`,
+      `${agent} ${job.kind} is ${liveState(job)} (${identity}).${worktree} Call codex_job with this job_id to wait for the result.`,
       false,
       data,
     );
   }
   const running = job.status === "completed" ? "finished" : job.status;
   const meta = [
-    `Codex ${job.kind} ${running} in ${elapsedSeconds(job)} s`,
+    `${agent} ${job.kind} ${running} in ${elapsedSeconds(job)} s`,
     identity,
     job.model ? `model ${job.model}` : null,
     job.commands ? `${job.commands} command(s) run` : null,
@@ -888,18 +1009,20 @@ function format(job) {
       : [job.error, job.stderr].filter(Boolean).join("\n\n");
   const hints = [
     job.status === "completed" && job.kind === "plan" && job.threadId
-      ? "Pass this thread_id to codex_plan to refine the plan in the same conversation."
+      ? `Pass this ${marker}_id to ${job.provider === "kimi" ? "kimi_plan" : "codex_plan"} to refine the plan in the same conversation.`
       : null,
     job.status === "completed" && job.kind === "run" && job.threadId
-      ? "Pass this thread_id to codex_run to continue in the same directory."
+      ? `Pass this ${marker}_id to ${job.provider === "kimi" ? "kimi_run" : "codex_run"} to continue in the same directory.`
       : null,
   ].filter(Boolean);
   const changes = job.changes ? `\n\nChanges:\n${describeChanges(job)}` : "";
   const sandbox = job.sandboxBlocked ? `\n\n${sandboxNote(job)}` : "";
+  const notes = job.notes?.length ? `\n\nNote: ${job.notes.join(" ")}` : "";
   // Quota is reported once Codex has actually been started; a job refused before that consumed nothing.
-  const usage = job.ran ? `\n\n${usageSummary(job.usageBefore, job.usageAfter)}` : "";
+  // Kimi has no headless usage report, so its jobs carry no plan-usage line at all.
+  const usage = job.ran && job.provider === "codex" ? `\n\n${usageSummary(job.usageBefore, job.usageAfter)}` : "";
   return textResult(
-    `${meta}.${body ? `\n\n${body}` : ""}${changes}${hints.length ? `\n\n${hints.join(" ")}` : ""}${sandbox}${usage}`,
+    `${meta}.${body ? `\n\n${body}` : ""}${changes}${hints.length ? `\n\n${hints.join(" ")}` : ""}${sandbox}${notes}${usage}`,
     job.status !== "completed",
     data,
   );
@@ -908,13 +1031,14 @@ function format(job) {
 function listJobs() {
   const entries = [...jobs.values()].reverse();
   const data = { jobs: entries.map((job) => jobView(job)) };
-  if (!entries.length) return textResult("No Codex bridge jobs in this session yet.", false, data);
+  if (!entries.length) return textResult("No bridge jobs in this session yet.", false, data);
   const lines = entries.map((job) => {
     const state = job.finishedAt ? `${job.status}, ${elapsedSeconds(job)} s` : liveState(job);
     const where = job.place ? ` on ${job.place.branch}` : "";
-    return `- ${job.id}: ${job.kind}${job.model ? ` [${job.model}]` : ""}${where} ${state} — ${job.spec.title}`;
+    const choice = job.model ? ` [${job.model}]` : "";
+    return `- ${job.id}: ${PROVIDER_LABELS[job.provider]} ${job.kind}${choice}${where} ${state} — ${job.spec.title}`;
   });
-  return textResult(`Codex bridge jobs, newest first:\n${lines.join("\n")}`, false, data);
+  return textResult(`Bridge jobs, newest first:\n${lines.join("\n")}`, false, data);
 }
 
 // --- Codex command lines ------------------------------------------------------------------------
@@ -1008,25 +1132,32 @@ function reviewRange(scope, base, commit) {
 
 const cwdSchema = {
   type: "string",
-  description: "Absolute path of the project directory Codex works in. Codex can read it but not change it.",
+  description: "Absolute path of the project directory the agent works in. It can read the directory but not change it outside the task rules.",
+};
+const providerSchema = {
+  type: "string",
+  enum: PROVIDERS,
+  description:
+    "Which CLI runs this call: Codex (default) or Kimi Code. A Kimi model id implies kimi; the kimi_plan, kimi_review " +
+    "and kimi_run tools are the same calls pinned to Kimi, handy to run both CLIs in parallel.",
 };
 const effortSchema = {
   type: "string",
   enum: EFFORTS,
   description:
     "Reasoning effort for this call. It has to be one of the efforts the chosen model supports (codex_status lists them). " +
-    "Omit it to use the plugin setting, or else the Codex config.",
+    "Omit it to use the plugin setting, or else the CLI config. Kimi has no effort flag: its effort stays the one in its config.",
 };
 const modelSchema = {
   type: "string",
   description:
-    "Model for this call, given by its id, for example gpt-6.3-astra or gpt-6-luna. Omit it to use the plugin setting, " +
-    "or else the model from the Codex config. codex_status lists the available models with their efforts.",
+    "Model for this call, given by its id — a Codex id such as gpt-6.3-astra or a Kimi alias such as kimi-code/kimi-for-coding. " +
+    "Omit it to use the plugin setting, or else the model from the CLI config. codex_status lists the available models with their efforts.",
 };
 const waitSchema = {
   type: "integer",
   minimum: 0,
-  description: `Milliseconds to wait for Codex before the call returns with status "pending" and a job_id. Default ${DEFAULT_WAIT_MS}.`,
+  description: `Milliseconds to wait before the call returns with status "pending" and a job_id. Default ${DEFAULT_WAIT_MS}.`,
 };
 
 async function finishCall(job, args, context) {
@@ -1036,34 +1167,202 @@ async function finishCall(job, args, context) {
   return format(job);
 }
 
+// --- The three task kinds, shared by the codex_* and kimi_* tools --------------------------------
+
+async function startPlan(args, context) {
+  const cwd = await directory(args);
+  const objective = text(args, "objective", { required: true });
+  const threadId = text(args, "thread_id");
+  const { provider, model, effort, notes } = await settleChoice("plan", args);
+  const job = startJob({
+    kind: "plan",
+    provider,
+    model,
+    notes,
+    title: threadId ? `follow-up: ${objective}` : objective,
+    cwd,
+    input: planPrompt({
+      objective,
+      context: text(args, "context"),
+      paths: threadId ? undefined : list(args, "paths"),
+      followUp: Boolean(threadId),
+      provider,
+    }),
+    arguments:
+      provider === "kimi"
+        ? kimiArguments({ threadId, model })
+        : planArguments({ cwd, threadId, effort, model }),
+  });
+  return finishCall(job, args, context);
+}
+
+async function startReview(args, context) {
+  const cwd = await directory(args);
+  const scope = choice(args, "scope", SCOPES, { required: true });
+  const { provider, model, effort, notes } = await settleChoice("review", args);
+  const review = {
+    criteria: text(args, "criteria"),
+    focus: text(args, "focus"),
+    context: text(args, "context"),
+  };
+  let input;
+  let arguments_;
+  let title;
+  if (scope === "files") {
+    const paths = list(args, "paths");
+    if (!paths) throw new ToolError('scope "files" needs a non-empty "paths" list.');
+    input = filesReviewPrompt({ ...review, paths, provider });
+    arguments_ =
+      provider === "kimi"
+        ? kimiArguments({ model })
+        : (file) => [
+            "exec",
+            "--json",
+            "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "--cd",
+            cwd,
+            "-o",
+            file,
+            ...unattended,
+            ...modelArguments(model),
+            ...effortArguments(effort),
+            "-",
+          ];
+    title = `files: ${paths.join(", ")}`;
+  } else {
+    const base = scope === "branch" ? text(args, "base", { required: true }) : undefined;
+    const commit = scope === "commit" ? text(args, "commit", { required: true }) : undefined;
+    const guided = Object.values(review).some(Boolean);
+    const scopeDescription = describeScope(scope, base, commit);
+    if (provider === "kimi") {
+      // Kimi has no built-in review mode: every scope goes through the prompt, and the reviewer reads the diff itself.
+      input = guidedReviewPrompt({ scope: scopeDescription, ...review, provider });
+      arguments_ = kimiArguments({ model });
+    } else {
+      input = guided ? reviewInstructions({ ...review, scope: scopeDescription }) : "";
+      arguments_ = reviewArguments({ range: guided ? [] : reviewRange(scope, base, commit), effort, model });
+    }
+    title = scope === "branch" ? `branch against ${base}` : scope === "commit" ? `commit ${commit}` : scope;
+  }
+  const job = startJob({ kind: "review", provider, model, notes, title, cwd, input, arguments: arguments_ });
+  return finishCall(job, args, context);
+}
+
+async function startRun(args, context) {
+  const cwd = await directory(args);
+  const objective = text(args, "objective", { required: true });
+  const threadId = text(args, "thread_id");
+  const { provider, model, effort, notes } = await settleChoice("run", args);
+  const allowNetwork = boolean(args, "allow_network") ?? false;
+  const askedCommit = boolean(args, "commit");
+  const where = choice(args, "where", ["worktree", "in-place"]);
+  const inPlace = where === "in-place";
+  // Where the agent works is settled when the job starts: a new worktree, the project directory, or the directory of the thread.
+  const prepare = async (job) => {
+    if (threadId) {
+      const known =
+        threadDirectories.get(threadId) ??
+        (job.provider === "kimi"
+          ? await kimiSessionDirectory(await resolveKimi(), threadId)
+          : await threadDirectory(await resolveCodex(), threadId).catch(() => null));
+      if (known) job.spec.cwd = known;
+      if (isBridgeWorktree(job.spec.cwd)) job.place = worktreeInfo(job.spec.cwd);
+      job.spec.commit = askedCommit ?? Boolean(job.place);
+      job.spec.arguments =
+        job.provider === "kimi"
+          ? kimiArguments({ threadId, model })
+          : runArguments({ cwd: job.spec.cwd, threadId, effort, model, allowNetwork });
+      return;
+    }
+    if (inPlace) {
+      job.spec.commit = askedCommit ?? false;
+      job.spec.arguments =
+        job.provider === "kimi"
+          ? kimiArguments({ model })
+          : runArguments({ cwd, effort, model, allowNetwork });
+      return;
+    }
+    const slug = slugOf(objective);
+    job.place = createWorktree(cwd, slug, job.id.slice(-8), job.provider);
+    job.spec.commit = askedCommit ?? true;
+    job.spec.cwd = job.place.worktree;
+    job.spec.arguments =
+      job.provider === "kimi"
+        ? kimiArguments({ model })
+        : runArguments({ cwd: job.spec.cwd, effort, model, allowNetwork });
+  };
+  const title = threadId
+    ? `follow-up: ${objective}`
+    : inPlace
+      ? `in-place: ${objective}`
+      : objective;
+  const job = startJob({
+    kind: "run",
+    provider,
+    model,
+    notes,
+    objective,
+    title,
+    cwd,
+    timeoutMs: Math.max(60_000, milliseconds(args, "timeout_ms", JOB_TIMEOUT_MS, MAX_RUN_MS)),
+    input: runPrompt({
+      objective,
+      context: text(args, "context"),
+      paths: threadId ? undefined : list(args, "paths"),
+      followUp: Boolean(threadId),
+      provider,
+    }),
+    prepare,
+  });
+  return finishCall(job, args, context);
+}
+
 const TOOLS = [
   {
     name: "codex_status",
     description:
-      "Check the Codex bridge without spending model quota: whether Codex CLI is found and logged in, which model and effort " +
-      "planning, review and execution use by default (plugin settings, else the Codex config), and which models the account can choose. " +
-      "Call this before the first delegation in a session, to pick a model, or when a Codex call fails.",
+      "Check the bridge without spending model quota: whether the Codex CLI and the Kimi Code CLI are found and logged in, " +
+      "which provider, model and effort planning, review and execution use by default (plugin settings, else the CLI config), " +
+      "and which models can be chosen. Call this before the first delegation in a session, to pick a model, or when a call fails.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    annotations: { title: "Check Codex CLI and list models", readOnlyHint: true },
+    annotations: { title: "Check the CLIs and list models", readOnlyHint: true },
     async run() {
       const status = await codexStatus();
-      if (!status.found) {
-        return textResult(status.message, true, { found: false, loggedIn: false, message: status.message });
-      }
+      const kimi = await kimiStatus();
       const { models, error } = await currentCatalog();
       const choices = await defaultChoices(models);
-      const lines = [
-        `Codex CLI ${status.version ?? "(version unknown)"} found via ${status.source}.`,
-        status.loggedIn
-          ? `Logged in: ${status.login}`
-          : "Not logged in. Run `codex login` in a terminal, then call this again.",
+      const lines = [];
+      if (status.found) {
+        lines.push(
+          `Codex CLI ${status.version ?? "(version unknown)"} found via ${status.source}.`,
+          status.loggedIn
+            ? `Logged in: ${status.login}`
+            : "Not logged in. Run `codex login` in a terminal, then call this again.",
+        );
+      } else {
+        lines.push(`Codex CLI: ${status.message}`);
+      }
+      if (kimi.found) {
+        lines.push(
+          `Kimi Code CLI ${kimi.version ?? "(version unknown)"} found via ${kimi.source}.`,
+          "Login state is not visible headless; a failed Kimi job names login problems. Run `kimi login` once to authenticate.",
+          "Kimi runs without the Codex OS sandbox: for planning and review, read-only holds as an instruction in the prompt.",
+          "Kimi takes the reasoning effort from the [thinking] section of ~/.kimi-code/config.toml; the bridge cannot pass one.",
+        );
+      } else {
+        lines.push(`Kimi Code CLI: ${kimi.message}`);
+      }
+      lines.push(
         "",
         "Defaults, changeable in the session panel or in the plugin settings (Settings → Plugins → Codex Bridge):",
         ...describeDefaults(choices),
         "",
-      ];
+      );
       if (models) {
-        lines.push('Models for the "model" argument of codex_plan, codex_review and codex_run, with their efforts:');
+        lines.push('Models of Codex for the "model" argument, with their efforts:');
         // A model that the user chose somewhere is named after the tasks that use it; the Codex default gets its own mark.
         const inUse = choices.map((choice) => [KIND_LABELS[choice.kind], choice.modelSource ? choice.model : null]);
         for (const entry of models.filter((item) => !item.hidden)) {
@@ -1078,26 +1377,58 @@ const TOOLS = [
         }
       } else {
         lines.push(
-          `The model list is unavailable right now (${error}), so a "model" argument is passed to Codex unchecked.`,
+          `The Codex model list is unavailable right now (${error}), so a "model" argument is passed to Codex unchecked.`,
         );
       }
-      return textResult(lines.join("\n"), !status.loggedIn, {
-        found: true,
+      lines.push("", "Models of Kimi Code for the \"model\" argument (efforts low, high, max):");
+      for (const entry of KIMI_CATALOG) {
+        lines.push(`- ${entry.id} — ${entry.description}`);
+      }
+      const codexModels = models
+        ? models
+            .filter((entry) => !entry.hidden)
+            .map((entry) => ({
+              id: entry.id,
+              description: entry.description.trim(),
+              isDefault: entry.isDefault,
+              efforts: entry.efforts,
+            }))
+        : null;
+      return textResult(lines.join("\n"), status.found && !status.loggedIn, {
+        found: status.found,
         loggedIn: status.loggedIn,
         version: status.version ?? null,
-        source: status.source,
+        source: status.source ?? null,
         login: status.login || null,
+        providers: {
+          codex: {
+            found: status.found,
+            loggedIn: status.loggedIn,
+            version: status.version ?? null,
+            source: status.source ?? null,
+            login: status.login || null,
+            models: codexModels,
+            catalogError: error ?? null,
+          },
+          kimi: {
+            found: kimi.found,
+            loggedIn: null,
+            version: kimi.version ?? null,
+            source: kimi.source ?? null,
+            login: kimi.found ? kimi.login : null,
+            models: kimi.found
+              ? KIMI_CATALOG.map((entry) => ({
+                  id: entry.id,
+                  description: entry.description,
+                  isDefault: entry.isDefault,
+                  efforts: entry.efforts,
+                }))
+              : null,
+          },
+        },
         defaults: choices,
-        models: models
-          ? models
-              .filter((entry) => !entry.hidden)
-              .map((entry) => ({
-                id: entry.id,
-                description: entry.description.trim(),
-                isDefault: entry.isDefault,
-                efforts: entry.efforts,
-              }))
-          : null,
+        // The Codex models stay on the top level for the panel and the callers of the old shape.
+        models: codexModels,
         catalogError: error ?? null,
       });
     },
@@ -1107,7 +1438,8 @@ const TOOLS = [
     description:
       "Show the ChatGPT plan usage that Codex draws on, without spending quota: the 5-hour and weekly windows with their " +
       "reset times, rate-limit reset credits and token statistics (lifetime, busiest day, today, last 7 days). " +
-      "Call it to judge whether a costly plan or review fits, or to explain a usage-limit failure.",
+      "Call it to judge whether a costly plan or review fits, or to explain a usage-limit failure. " +
+      "Kimi has no headless usage report, so this tool covers Codex only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { title: "Show Codex plan usage", readOnlyHint: true },
     async run() {
@@ -1181,26 +1513,31 @@ const TOOLS = [
   {
     name: "codex_defaults",
     description:
-      "Show or change the model and reasoning effort that planning, review and execution use by default. " +
-      "Without arguments it reports all three choices; with kind alone, that one. With kind and a model and/or effort " +
-      "it saves the choice, checked against the model list of the account; a null hands that field back to Codex. " +
+      "Show or change the provider, model and reasoning effort that planning, review and execution use by default. " +
+      "Without arguments it reports all three choices; with kind alone, that one. With kind and a provider, model and/or " +
+      "effort it saves the choice, checked against the model list of that provider; a null hands that field back to the CLI. " +
       "reset: true drops the saved choice, so the plugin settings rule again. The session panel saves its dropdowns " +
       "here, and a saved choice survives sessions and beats the plugin settings.",
     inputSchema: {
       type: "object",
       properties: {
         kind: { type: "string", enum: KINDS, description: "Which task kind: plan, review or run." },
-        model: { type: ["string", "null"], description: "Model id to save for this kind, or null to let Codex pick." },
+        provider: {
+          type: ["string", "null"],
+          enum: [...PROVIDERS, null],
+          description: 'Provider to save for this kind: "codex" or "kimi", or null to fall back to the plugin setting (codex).',
+        },
+        model: { type: ["string", "null"], description: "Model id to save for this kind, or null to let the CLI pick." },
         effort: {
           type: ["string", "null"],
           enum: [...EFFORTS, null],
-          description: "Reasoning effort to save for this kind, or null to let the model pick.",
+          description: "Reasoning effort to save for this kind, or null to let the model pick. Kimi ignores it and takes the effort from its config.",
         },
         reset: { type: "boolean", description: "Drop the saved choice of this kind." },
       },
       additionalProperties: false,
     },
-    annotations: { title: "Set default models for Codex tasks" },
+    annotations: { title: "Set default providers and models" },
     // Saves go one after another, so that two quick dropdown changes cannot overwrite each other.
     async run(args) {
       const done = defaultsQueue.then(() => settleDefaults(args));
@@ -1211,8 +1548,9 @@ const TOOLS = [
   {
     name: "codex_plan",
     description:
-      "Ask Codex (OpenAI) to explore the project read-only and return an implementation plan, or to refine an earlier plan when thread_id is given. " +
-      "Codex reads the repository itself but does not see this conversation, so put every constraint into context. " +
+      "Ask the CLI (Codex, or Kimi with provider \"kimi\") to explore the project read-only and return an implementation plan, " +
+      "or to refine an earlier plan when thread_id is given. The agent reads the repository itself but does not see this " +
+      "conversation, so put every constraint into context. " +
       "Slow: from about a minute to several minutes. Returns the plan, token usage, a thread_id for follow-ups and the plan usage afterwards.",
     inputSchema: {
       type: "object",
@@ -1224,7 +1562,7 @@ const TOOLS = [
         context: {
           type: "string",
           description:
-            "What Codex cannot learn from the code: constraints, decisions already made, project rules, work already done.",
+            "What the agent cannot learn from the code: constraints, decisions already made, project rules, work already done.",
         },
         paths: {
           type: "array",
@@ -1236,6 +1574,7 @@ const TOOLS = [
           type: "string",
           description: "thread_id of an earlier codex_plan result, to continue that planning conversation.",
         },
+        provider: providerSchema,
         model: modelSchema,
         effort: effortSchema,
         wait_ms: waitSchema,
@@ -1245,33 +1584,110 @@ const TOOLS = [
     },
     annotations: { title: "Delegate planning to Codex" },
     async run(args, context) {
-      const cwd = await directory(args);
-      const objective = text(args, "objective", { required: true });
-      const threadId = text(args, "thread_id");
-      const { model, effort } = await settleChoice("plan", args);
-      const job = startJob({
-        kind: "plan",
-        model,
-        title: threadId ? `follow-up: ${objective}` : objective,
-        cwd,
-        input: planPrompt({
-          objective,
-          context: text(args, "context"),
-          paths: threadId ? undefined : list(args, "paths"),
-          followUp: Boolean(threadId),
-        }),
-        arguments: planArguments({ cwd, threadId, effort, model }),
-      });
-      return finishCall(job, args, context);
+      return startPlan(args, context);
+    },
+  },
+  {
+    name: "kimi_plan",
+    description:
+      "Ask Kimi (Moonshot) to explore the project read-only and return an implementation plan, or to refine an earlier plan " +
+      "when thread_id is given — the same as codex_plan with provider \"kimi\", handy to run Kimi in parallel with Codex. " +
+      "Kimi reads the repository itself but does not see this conversation, so put every constraint into context. " +
+      "Read-only is by instruction only: Kimi runs without the Codex OS sandbox. " +
+      "Slow: from about a minute to several minutes. Returns the plan and a session id for follow-ups.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        objective: {
+          type: "string",
+          description: "What must be achieved. With thread_id: the request that refines the earlier plan.",
+        },
+        context: {
+          type: "string",
+          description:
+            "What Kimi cannot learn from the code: constraints, decisions already made, project rules, work already done.",
+        },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Files or directories to start from, relative to cwd.",
+        },
+        cwd: cwdSchema,
+        thread_id: {
+          type: "string",
+          description: "session id of an earlier kimi_plan result, to continue that planning conversation.",
+        },
+        model: modelSchema,
+        effort: effortSchema,
+        wait_ms: waitSchema,
+      },
+      required: ["objective", "cwd"],
+      additionalProperties: false,
+    },
+    annotations: { title: "Delegate planning to Kimi" },
+    async run(args, context) {
+      return startPlan({ ...args, provider: "kimi" }, context);
     },
   },
   {
     name: "codex_review",
     description:
-      "Ask Codex (OpenAI) to review code read-only and to report only findings it confirmed in the code, most severe first " +
-      "(labelled [P0] to [P3]). Git scopes use Codex's built-in review; " +
+      "Ask the CLI (Codex, or Kimi with provider \"kimi\") to review code read-only and to report only findings it confirmed " +
+      "in the code, most severe first (labelled [P0] to [P3]). Git scopes use Codex's built-in review; " +
       'scope "files" reviews the listed files as they are. Slow: from about half a minute to several minutes. ' +
       "Returns the findings and the plan usage afterwards.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: cwdSchema,
+        scope: {
+          type: "string",
+          enum: SCOPES,
+          description:
+            "What to review: uncommitted changes, the current branch against base, one commit, or listed files as they are.",
+        },
+        base: { type: "string", description: 'For scope "branch": the base branch or ref to compare with.' },
+        commit: { type: "string", description: 'For scope "commit": the commit whose changes are reviewed.' },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          description: 'For scope "files": the files to review, relative to cwd.',
+        },
+        criteria: {
+          type: "string",
+          description:
+            "What the change is supposed to do, as a checkable statement. The reviewer reports whether the code meets it.",
+        },
+        focus: {
+          type: "string",
+          description: "Specific risks to verify, for example error handling, concurrency or a changed contract.",
+        },
+        context: {
+          type: "string",
+          description:
+            "Anything else the reviewer must know: test results, known limitations, deliberate decisions.",
+        },
+        provider: providerSchema,
+        model: modelSchema,
+        effort: effortSchema,
+        wait_ms: waitSchema,
+      },
+      required: ["cwd", "scope"],
+      additionalProperties: false,
+    },
+    annotations: { title: "Delegate code review to Codex" },
+    async run(args, context) {
+      return startReview(args, context);
+    },
+  },
+  {
+    name: "kimi_review",
+    description:
+      "Ask Kimi (Moonshot) to review code read-only and to report only findings it confirmed in the code, most severe first " +
+      "(labelled [P0] to [P3]) — the same as codex_review with provider \"kimi\", handy to run a second review in parallel. " +
+      "The scope is named in the prompt and Kimi reads the diff itself. " +
+      "Read-only is by instruction only: Kimi runs without the Codex OS sandbox. " +
+      "Slow: from about half a minute to several minutes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1310,61 +1726,20 @@ const TOOLS = [
       required: ["cwd", "scope"],
       additionalProperties: false,
     },
-    annotations: { title: "Delegate code review to Codex" },
+    annotations: { title: "Delegate code review to Kimi" },
     async run(args, context) {
-      const cwd = await directory(args);
-      const scope = choice(args, "scope", SCOPES, { required: true });
-      const { model, effort } = await settleChoice("review", args);
-      const review = {
-        criteria: text(args, "criteria"),
-        focus: text(args, "focus"),
-        context: text(args, "context"),
-      };
-      let input;
-      let arguments_;
-      let title;
-      if (scope === "files") {
-        const paths = list(args, "paths");
-        if (!paths) throw new ToolError('scope "files" needs a non-empty "paths" list.');
-        input = filesReviewPrompt({ ...review, paths });
-        arguments_ = (file) => [
-          "exec",
-          "--json",
-          "--ephemeral",
-          "--sandbox",
-          "read-only",
-          "--skip-git-repo-check",
-          "--cd",
-          cwd,
-          "-o",
-          file,
-          ...unattended,
-          ...modelArguments(model),
-          ...effortArguments(effort),
-          "-",
-        ];
-        title = `files: ${paths.join(", ")}`;
-      } else {
-        const base = scope === "branch" ? text(args, "base", { required: true }) : undefined;
-        const commit = scope === "commit" ? text(args, "commit", { required: true }) : undefined;
-        const guided = Object.values(review).some(Boolean);
-        input = guided ? reviewInstructions({ ...review, scope: describeScope(scope, base, commit) }) : "";
-        arguments_ = reviewArguments({ range: guided ? [] : reviewRange(scope, base, commit), effort, model });
-        title = scope === "branch" ? `branch against ${base}` : scope === "commit" ? `commit ${commit}` : scope;
-      }
-      const job = startJob({ kind: "review", model, title, cwd, input, arguments: arguments_ });
-      return finishCall(job, args, context);
+      return startReview({ ...args, provider: "kimi" }, context);
     },
   },
   {
     name: "codex_run",
     description:
-      "Ask Codex (OpenAI) to carry out a task and change files. This is the only bridge tool that writes. " +
-      "By default the work happens in a new git worktree on its own branch (codex/…), created from the committed HEAD, " +
+      "Ask the CLI (Codex, or Kimi with provider \"kimi\") to carry out a task and change files. This is a bridge tool that writes. " +
+      "By default the work happens in a new git worktree on its own branch (codex/… or kimi/…), created from the committed HEAD, " +
       "and after a successful run the bridge commits the result there: the working tree of the project is not touched, " +
-      'and its uncommitted changes are not visible to Codex. where "in-place" lets Codex edit the project directory ' +
+      'and its uncommitted changes are not visible to the agent. where "in-place" lets it edit the project directory ' +
       "itself, so use it only when the user asked for that. A follow-up (thread_id) continues in the directory of its " +
-      "thread. Slow: minutes. Returns what Codex did, the commit or the changed files, how to review and merge, and the plan usage.",
+      "thread. Slow: minutes. Returns what was done, the commit or the changed files, how to review and merge, and the plan usage.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1375,7 +1750,7 @@ const TOOLS = [
         context: {
           type: "string",
           description:
-            "What Codex cannot learn from the code: constraints, decisions already made, project rules, the definition of done.",
+            "What the agent cannot learn from the code: constraints, decisions already made, project rules, the definition of done.",
         },
         paths: {
           type: "array",
@@ -1395,7 +1770,7 @@ const TOOLS = [
         },
         allow_network: {
           type: "boolean",
-          description: "Let Codex reach the network, for example to install dependencies. Default false.",
+          description: "Let the agent reach the network, for example to install dependencies. Default false.",
         },
         commit: {
           type: "boolean",
@@ -1404,8 +1779,9 @@ const TOOLS = [
         timeout_ms: {
           type: "integer",
           minimum: 60_000,
-          description: `Stop Codex after this many milliseconds. Default ${JOB_TIMEOUT_MS}.`,
+          description: `Stop the agent after this many milliseconds. Default ${JOB_TIMEOUT_MS}.`,
         },
+        provider: providerSchema,
         model: modelSchema,
         effort: effortSchema,
         wait_ms: waitSchema,
@@ -1415,58 +1791,69 @@ const TOOLS = [
     },
     annotations: { title: "Delegate execution to Codex", readOnlyHint: false },
     async run(args, context) {
-      const cwd = await directory(args);
-      const objective = text(args, "objective", { required: true });
-      const threadId = text(args, "thread_id");
-      const { model, effort } = await settleChoice("run", args);
-      const allowNetwork = boolean(args, "allow_network") ?? false;
-      const askedCommit = boolean(args, "commit");
-      const where = choice(args, "where", ["worktree", "in-place"]);
-      const inPlace = where === "in-place";
-      // Where Codex works is settled when the job starts: a new worktree, the project directory, or the directory of the thread.
-      const prepare = async (job) => {
-        if (threadId) {
-          const known =
-            threadDirectories.get(threadId) ??
-            (await threadDirectory(await resolveCodex(), threadId).catch(() => null));
-          if (known) job.spec.cwd = known;
-          if (isBridgeWorktree(job.spec.cwd)) job.place = worktreeInfo(job.spec.cwd);
-          job.spec.commit = askedCommit ?? Boolean(job.place);
-          job.spec.arguments = runArguments({ cwd: job.spec.cwd, threadId, effort, model, allowNetwork });
-          return;
-        }
-        if (inPlace) {
-          job.spec.commit = askedCommit ?? false;
-          job.spec.arguments = runArguments({ cwd, effort, model, allowNetwork });
-          return;
-        }
-        const slug = slugOf(objective);
-        job.place = createWorktree(cwd, slug, job.id.slice(-8));
-        job.spec.commit = askedCommit ?? true;
-        job.spec.cwd = job.place.worktree;
-        job.spec.arguments = runArguments({ cwd: job.spec.cwd, effort, model, allowNetwork });
-      };
-      const title = threadId
-        ? `follow-up: ${objective}`
-        : inPlace
-          ? `in-place: ${objective}`
-          : objective;
-      const job = startJob({
-        kind: "run",
-        model,
-        objective,
-        title,
-        cwd,
-        timeoutMs: Math.max(60_000, milliseconds(args, "timeout_ms", JOB_TIMEOUT_MS, MAX_RUN_MS)),
-        input: runPrompt({
-          objective,
-          context: text(args, "context"),
-          paths: threadId ? undefined : list(args, "paths"),
-          followUp: Boolean(threadId),
-        }),
-        prepare,
-      });
-      return finishCall(job, args, context);
+      return startRun(args, context);
+    },
+  },
+  {
+    name: "kimi_run",
+    description:
+      "Ask Kimi (Moonshot) to carry out a task and change files — the same as codex_run with provider \"kimi\", handy to run " +
+      "Kimi in parallel with Codex. By default the work happens in a new git worktree on its own branch (kimi/…), created " +
+      "from the committed HEAD, and after a successful run the bridge commits the result there. " +
+      'where "in-place" lets Kimi edit the project directory itself, so use it only when the user asked for that. ' +
+      "Kimi runs without the Codex OS sandbox; the task rules hold as instructions. " +
+      "A follow-up (thread_id) continues its session in the same directory. Slow: minutes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        objective: {
+          type: "string",
+          description: "The task. With thread_id: the request that continues the earlier execution.",
+        },
+        context: {
+          type: "string",
+          description:
+            "What Kimi cannot learn from the code: constraints, decisions already made, project rules, the definition of done.",
+        },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Files or directories to start from, relative to cwd.",
+        },
+        cwd: cwdSchema,
+        where: {
+          type: "string",
+          enum: ["worktree", "in-place"],
+          description:
+            'worktree (default): a new git worktree and branch. "in-place": the project directory itself, only on the explicit request of the user. Ignored for a follow-up.',
+        },
+        thread_id: {
+          type: "string",
+          description: "session id of an earlier kimi_run result, to continue that execution where it happened.",
+        },
+        allow_network: {
+          type: "boolean",
+          description: "Let Kimi reach the network, for example to install dependencies. Default false.",
+        },
+        commit: {
+          type: "boolean",
+          description: "Commit the result after a successful run. Default true in a bridge worktree, false in-place.",
+        },
+        timeout_ms: {
+          type: "integer",
+          minimum: 60_000,
+          description: `Stop Kimi after this many milliseconds. Default ${JOB_TIMEOUT_MS}.`,
+        },
+        model: modelSchema,
+        effort: effortSchema,
+        wait_ms: waitSchema,
+      },
+      required: ["objective", "cwd"],
+      additionalProperties: false,
+    },
+    annotations: { title: "Delegate execution to Kimi", readOnlyHint: false },
+    async run(args, context) {
+      return startRun({ ...args, provider: "kimi" }, context);
     },
   },
   {
@@ -1537,13 +1924,15 @@ let defaultsQueue = Promise.resolve();
 async function settleDefaults(args) {
   const kinds = args.kind === undefined ? KINDS : [choice(args, "kind", KINDS, { required: true })];
   const reset = boolean(args, "reset") ?? false;
+  const askedProvider =
+    args.provider === undefined ? undefined : args.provider === null ? null : choice(args, "provider", PROVIDERS, { required: true });
   const askedModel = args.model === undefined ? undefined : args.model === null ? null : text(args, "model", { required: true });
   const askedEffort =
     args.effort === undefined ? undefined : args.effort === null ? null : choice(args, "effort", EFFORTS, { required: true });
-  if (reset && (askedModel !== undefined || askedEffort !== undefined)) {
-    throw new ToolError('Use either "reset" or "model"/"effort", not both.');
+  if (reset && (askedProvider !== undefined || askedModel !== undefined || askedEffort !== undefined)) {
+    throw new ToolError('Use either "reset" or "provider"/"model"/"effort", not both.');
   }
-  const changing = reset || askedModel !== undefined || askedEffort !== undefined;
+  const changing = reset || askedProvider !== undefined || askedModel !== undefined || askedEffort !== undefined;
   if (changing && args.kind === undefined) {
     throw new ToolError('To change or reset a choice, name the "kind" it belongs to.');
   }
@@ -1557,26 +1946,46 @@ async function settleDefaults(args) {
       saveStoredChoices(without);
     } else {
       // The values must hold water before they are saved, the way settleChoice checks them before a job.
-      const { models } = await currentCatalog();
-      const selectable = models?.filter((entry) => !entry.hidden) ?? null;
       const saved = { ...storedChoices()[kind] };
+      if (askedProvider !== undefined) saved.provider = askedProvider;
+      // The provider decides which list validates the model and the effort; the same chain as settleChoice resolves.
+      const provider = saved.provider ?? envDefaults(kind).provider ?? "codex";
+      const { models } = await providerCatalog(provider);
+      const selectable = models?.filter((entry) => !entry.hidden) ?? null;
       if (askedModel !== undefined) {
         saved.model = askedModel;
-        if (askedModel && selectable && !selectable.some((entry) => entry.id === askedModel)) {
-          throw new ToolError(
-            `The model "${askedModel}" is not available to this account. Choose one of: ${selectable.map((entry) => entry.id).join(", ")}.`,
-          );
-        }
       }
-          if (askedEffort !== undefined) saved.effort = askedEffort;
-          if (saved.effort && selectable) {
-            // The effort must fit the model the job would actually run with: the chain settleChoice resolves.
-            const resolved = "model" in saved ? saved.model : envDefaults(kind).model;
-            const chosen = resolved ?? (await codexDefaults()).model ?? models.find((entry) => entry.isDefault)?.id;
+      if (saved.model && selectable && !selectable.some((entry) => entry.id === saved.model)) {
+        throw new ToolError(
+          `The model "${saved.model}" is not available to ${PROVIDER_LABELS[provider]}. Choose one of: ${selectable.map((entry) => entry.id).join(", ")}.`,
+        );
+      }
+      if (askedEffort !== undefined) saved.effort = askedEffort;
+      if (saved.effort && selectable) {
+        const configured = provider === "kimi" ? await kimiDefaults() : await codexDefaults();
+        const resolved = "model" in saved ? saved.model : envDefaults(kind).model;
+        const chosen = resolved ?? configured.model ?? models.find((entry) => entry.isDefault)?.id;
         const entry = chosen ? selectable.find((item) => item.id === chosen) : null;
-        if (entry && !entry.efforts.includes(saved.effort)) {
+        // The effort is checked against the model only where it is actually passed: Kimi takes it from its config.
+        if (entry && provider === "codex" && !entry.efforts.includes(saved.effort)) {
           throw new ToolError(
             `Model ${chosen} does not support the effort "${saved.effort}". Its efforts: ${entry.efforts.join(", ")}.`,
+          );
+        }
+        if (provider === "kimi" && saved.effort) {
+          warnings.push(`Kimi has no effort flag, so the saved effort "${saved.effort}" is not passed to it`);
+        }
+      }
+      // A saved model of one provider must not survive a switch of the provider.
+      if (saved.model) {
+        if (provider === "codex" && KIMI_MODEL_PATTERN.test(saved.model)) {
+          throw new ToolError(
+            `The saved model "${saved.model}" is a Kimi Code model and does not fit provider "codex". Save a Codex model or reset the model.`,
+          );
+        }
+        if (provider === "kimi" && /^gpt-|^codex-/i.test(saved.model)) {
+          throw new ToolError(
+            `The saved model "${saved.model}" is a Codex model and does not fit provider "kimi". Save a Kimi model or reset the model.`,
           );
         }
       }
@@ -1597,7 +2006,7 @@ async function settleDefaults(args) {
   }
   lines.push(...describeDefaults(reported));
   if (!models && !changing) {
-    lines.push(`The model list is unavailable right now (${error}), so saved values were not checked against it.`);
+    lines.push(`The Codex model list is unavailable right now (${error}), so saved values were not checked against it.`);
   }
   return textResult(lines.join("\n"), false, {
     defaults: reported,

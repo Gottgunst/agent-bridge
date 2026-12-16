@@ -32,10 +32,12 @@ const client = await connect({ env: standIn });
 const call = (name, arguments_) => client.call(name, arguments_);
 // The second bridge, with plugin settings of its own, for the precedence of saved choices.
 let second = null;
+// The third bridge, with two job slots, for the two providers running side by side.
+let duo = null;
 
 // The server stops its jobs on the way out; only then can its files go.
 async function finish(code) {
-  for (const closing of [client, second].filter(Boolean)) {
+  for (const closing of [client, second, duo].filter(Boolean)) {
     closing.close();
     await closing.exited;
   }
@@ -81,12 +83,17 @@ try {
   const status = await call("codex_status");
   check("status is no error", !status.isError, status.text.slice(0, 200));
   check("status carries data", status.data?.found === true && status.data.loggedIn === true && typeof status.data.version === "string");
+  check("kimi is reported too", status.data?.providers?.kimi?.found === true && status.data.providers.kimi.models?.length === 4);
   check(
     "three default choices with sources",
-    status.data?.defaults?.length === 3 && status.data.defaults.every((choice) => choice.kind && choice.model && choice.effort),
+    status.data?.defaults?.length === 3 &&
+      status.data.defaults.every((choice) => choice.kind && choice.provider === "codex" && choice.model && choice.effort),
   );
   check("visible models only", status.data?.models?.length === 3 && status.data.models.every((model) => model.id !== "gpt-internal"));
-  check("the text still names the defaults", status.text.includes("Defaults, changeable in the session panel") && status.text.includes("Planning: model"));
+  check(
+    "the text still names the defaults",
+    status.text.includes("Defaults, changeable in the session panel") && status.text.includes("Planning: provider codex"),
+  );
 
   console.log("usage");
   const usage = await call("codex_usage");
@@ -197,6 +204,63 @@ try {
   });
   check("an in-place fix run completes outside any worktree", fixed.data?.job?.status === "completed" && fixed.data.job.branch === null && fixed.data.job.worktree === null, JSON.stringify({ branch: fixed.data?.job?.branch, worktree: fixed.data?.job?.worktree }));
   check("the fix is left uncommitted next to the user's work", fixed.data.job.committed === false && /REVIEW-FIXES\.md/.test(fixed.data.job.changes ?? ""), JSON.stringify({ status: fixed.data?.job?.status, committed: fixed.data?.job?.committed, changes: fixed.data?.job?.changes }));
+
+  console.log("kimi");
+  // The same jobs on the second provider, through the tools pinned to it and the saved provider of a kind.
+  const kimiPlan = await call("kimi_plan", { objective: "Спланировать поддержку Kimi", cwd: work, wait_ms: 30000 });
+  check(
+    "a kimi plan finishes with a session id",
+    kimiPlan.data?.job?.status === "completed" && kimiPlan.data.job.provider === "kimi" && /^sess-fake-/.test(kimiPlan.data.job.threadId ?? ""),
+    JSON.stringify({ status: kimiPlan.data?.job?.status, threadId: kimiPlan.data?.job?.threadId, error: kimiPlan.data?.job?.error }),
+  );
+  check("the kimi result carries no plan usage", kimiPlan.data.job.usageAfter === null && !kimiPlan.text.includes("Plan usage:"));
+  check("the kimi text names the provider", kimiPlan.text.startsWith("Kimi plan finished"));
+  const kimiResumed = await call("kimi_plan", { objective: "Уточни план Kimi", cwd: work, thread_id: kimiPlan.data.job.threadId, wait_ms: 30000 });
+  check("a kimi follow-up resumes its session", kimiResumed.data?.job?.status === "completed" && kimiResumed.data.job.threadId === kimiPlan.data.job.threadId, kimiResumed.data?.job?.error ?? "");
+  const kimiReview = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
+  check("a kimi files review finishes", kimiReview.data?.job?.status === "completed" && kimiReview.data.job.provider === "kimi", kimiReview.data?.job?.error ?? "");
+  const kimiRun = await call("kimi_run", { objective: "FAKE:run добавить NOTES.md", cwd: repo, wait_ms: 30000 });
+  check(
+    "a kimi run branches kimi/ and commits",
+    kimiRun.data?.job?.status === "completed" && /^kimi\//.test(kimiRun.data.job.branch) && kimiRun.data.job.committed === true,
+    JSON.stringify({ status: kimiRun.data?.job?.status, branch: kimiRun.data?.job?.branch, committed: kimiRun.data?.job?.committed }),
+  );
+
+  const wrongModel = await call("codex_plan", { objective: "не туда", cwd: work, model: "kimi-code/kimi-for-coding", wait_ms: 0 });
+  check("a kimi model on codex is refused with a hint", wrongModel.isError && wrongModel.text.includes('provider "kimi"'));
+  const wrongProviderModel = await call("kimi_plan", { objective: "не туда", cwd: work, model: "gpt-6-luna", wait_ms: 0 });
+  check("a codex model on kimi is refused with a hint", wrongProviderModel.isError && wrongProviderModel.text.includes('provider "codex"'));
+  const platformOnly = await call("kimi_plan", { objective: "не туда", cwd: work, model: "kimi-k2-thinking", wait_ms: 0 });
+  check("a platform-only kimi model is refused with the list", platformOnly.isError && platformOnly.text.includes("kimi-code/k3.1-pro"));
+
+  const pinnedKimi = await call("codex_defaults", { kind: "plan", provider: "kimi" });
+  check("a provider can be saved per kind", !pinnedKimi.isError && pinnedKimi.data.defaults[0].provider === "kimi" && pinnedKimi.data.defaults[0].providerSource === "bridge panel", pinnedKimi.text);
+  const clash = await call("codex_defaults", { kind: "review", provider: "kimi", model: "gpt-6.2-sol" });
+  check("a saved model must fit the provider", clash.isError && clash.text.includes("is not available to Kimi"), clash.text);
+  const routed = await call("codex_plan", { objective: "маршрут по умолчанию", cwd: work, wait_ms: 30000 });
+  check("codex_plan follows the saved provider", routed.data?.job?.status === "completed" && routed.data.job.provider === "kimi", JSON.stringify(routed.data?.job?.provider));
+  const restoredProvider = await call("codex_defaults", { kind: "plan", reset: true });
+  check("a reset hands the kind back to codex", restoredProvider.data.defaults[0].provider === "codex" && restoredProvider.data.defaults[0].providerSource === null);
+
+  console.log("two agents in parallel");
+  const duo = await connect({ env: { ...standInEnvironment(path.join(scratch, "duo")), CODEX_BRIDGE_MAX_CONCURRENT: "2" } });
+  const codexSlow = await duo.call("codex_plan", { objective: "FAKE:slow долгий план Codex", cwd: work, wait_ms: 0 });
+  const kimiSlow = await duo.call("kimi_plan", { objective: "FAKE:slow долгий план Kimi", cwd: work, wait_ms: 0 });
+  await new Promise((resolve) => setTimeout(resolve, 3200));
+  const duoList = await duo.call("codex_job", { wait_ms: 0 });
+  const running = duoList.data.jobs.filter((job) => job.status === "running");
+  check(
+    "two providers run side by side",
+    running.length === 2 && new Set(running.map((job) => job.provider)).size === 2,
+    JSON.stringify(duoList.data.jobs.map((job) => [job.provider, job.status])),
+  );
+  const stoppedDuo = [
+    await duo.call("codex_job", { job_id: jobIdOf(codexSlow.text), action: "cancel", wait_ms: 10000 }),
+    await duo.call("codex_job", { job_id: jobIdOf(kimiSlow.text), action: "cancel", wait_ms: 10000 }),
+  ];
+  check("both stopped jobs say so", stoppedDuo.every((stopped) => stopped.data?.job?.status === "cancelled"));
+  duo.close();
+  await duo.exited;
 } catch (error) {
   failed += 1;
   console.log(`  FAIL  the scenario broke off: ${error.stack ?? error}`);

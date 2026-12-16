@@ -297,17 +297,17 @@
 (() => {
   "use strict";
 
-  const VERSION = "0.10.0";
+  const VERSION = "0.11.0";
   // The protocol revision of MCP Apps that ZCode's host speaks.
   const PROTOCOL = "2026-01-26";
   const HANDSHAKE_TIMEOUT_MS = 8000;
   // How often the panel reads the bridge. Reading costs no model quota.
   const INTERVALS = { jobs: 15000, jobsActive: 2000, usage: 60000, status: 300000 };
-  const COMMANDS = ["/codex-plan", "/codex-review", "/codex-run"];
+  const COMMANDS = ["/codex-plan", "/codex-review", "/codex-run", "/kimi-plan", "/kimi-review", "/kimi-run"];
 
   const I18N = {
     ru: {
-      subtitle: "Codex CLI через подписку ChatGPT",
+      subtitle: "Codex и Kimi через подписки ChatGPT и Kimi Code",
       connecting: "Подключение к ZCode…",
       standalone: "Это страница панели плагина Codex Bridge. Она работает внутри ZCode: откройте её через кнопку панелей рядом с сессией.",
       handshakeFailed: "ZCode не ответил на подключение. Закройте панель и откройте снова; не поможет — начните новую сессию.",
@@ -315,6 +315,8 @@
       refresh: "Обновить",
       notFound: "Codex CLI не найден",
       notLoggedIn: "вход не выполнен — выполните codex login в терминале",
+      kimiFound: "вход не виден в headless — при неудаче Kimi сообщит сама; войти: kimi login",
+      kimiMissing: "Kimi Code CLI не найден — npm install -g @moonshot-ai/kimi-code, затем kimi login",
       quotaTitle: "Квота плана",
       fiveHour: "5 часов",
       weekly: "Неделя",
@@ -334,18 +336,20 @@
       tokensLifetime: "всего {total} · рекорд дня {peak}",
       unavailable: "недоступно",
       quotaUnavailable: "Квота недоступна: {message}",
-      defaultsTitle: "Модели по умолчанию",
+      defaultsTitle: "Провайдеры и модели по умолчанию",
       plan: "Планирование",
       review: "Ревью",
       run: "Исполнение",
+      provider: "провайдер",
       model: "модель",
       effort: "усилие",
       and: "и",
       fromSettings: "из настроек плагина",
       fromPanel: "из панели моста",
       fromConfig: "из конфига Codex",
-      chosenByCodex: "модель и усилие выбирает Codex",
-      modelDefault: "модель Codex",
+      fromKimiConfig: "из конфига Kimi",
+      chosenByCodex: "модель и усилие выбирает CLI",
+      modelDefault: "модель CLI",
       effortDefault: "усилие модели",
       resetLabel: "сбросить",
       resetTitle: "Вернуть выбор к настройкам плагина",
@@ -354,7 +358,7 @@
       catalogDown: "Список моделей недоступен: {message}",
       settingsHint: "Выбор сохраняется для плагина и действует во всех сессиях; «сбросить» возвращает управление настройкам плагина (Settings → Plugins → Codex Bridge).",
       jobsTitle: "Задания сессии",
-      jobsEmpty: "В этой сессии заданий ещё не было. Попросите агента поручить что-нибудь Codex или используйте {commands}.",
+      jobsEmpty: "В этой сессии заданий ещё не было. Попросите агента поручить что-нибудь Codex или Kimi или используйте {commands}.",
       queued: "в очереди",
       running: "выполняется",
       completed: "готово",
@@ -386,7 +390,7 @@
       bigUnits: [[1e9, "млрд"], [1e6, "млн"]],
     },
     en: {
-      subtitle: "Codex CLI through your ChatGPT plan",
+      subtitle: "Codex and Kimi through your ChatGPT and Kimi Code plans",
       connecting: "Connecting to ZCode…",
       standalone: "This is the page of the Codex Bridge plugin panel. It works inside ZCode: open it from the panels button next to a session.",
       handshakeFailed: "ZCode did not answer the connection. Close the panel and open it again; if that does not help, start a new session.",
@@ -394,6 +398,8 @@
       refresh: "Refresh",
       notFound: "Codex CLI was not found",
       notLoggedIn: "not logged in: run codex login in a terminal",
+      kimiFound: "login is not visible headless — a failed job will tell; run kimi login once",
+      kimiMissing: "Kimi Code CLI was not found — npm install -g @moonshot-ai/kimi-code, then kimi login",
       quotaTitle: "Plan quota",
       fiveHour: "5 hours",
       weekly: "Weekly",
@@ -413,18 +419,20 @@
       tokensLifetime: "{total} lifetime · busiest day {peak}",
       unavailable: "unavailable",
       quotaUnavailable: "Quota is unavailable: {message}",
-      defaultsTitle: "Default models",
+      defaultsTitle: "Default providers and models",
       plan: "Planning",
       review: "Review",
       run: "Execution",
+      provider: "provider",
       model: "model",
       effort: "effort",
       and: "and",
       fromSettings: "from the plugin settings",
       fromPanel: "from the bridge panel",
       fromConfig: "from the Codex config",
-      chosenByCodex: "model and effort are chosen by Codex",
-      modelDefault: "the Codex model",
+      fromKimiConfig: "from the Kimi config",
+      chosenByCodex: "model and effort are chosen by the CLI",
+      modelDefault: "the CLI default model",
       effortDefault: "the model's effort",
       resetLabel: "reset",
       resetTitle: "Hand the choice back to the plugin settings",
@@ -433,7 +441,7 @@
       catalogDown: "The model list is unavailable: {message}",
       settingsHint: "A choice is saved for the plugin and applies to every session; “reset” hands control back to the plugin settings (Settings → Plugins → Codex Bridge).",
       jobsTitle: "Jobs of this session",
-      jobsEmpty: "No Codex jobs in this session yet. Ask the agent to delegate something to Codex or use {commands}.",
+      jobsEmpty: "No jobs in this session yet. Ask the agent to delegate something to Codex or Kimi or use {commands}.",
       queued: "queued",
       running: "running",
       completed: "done",
@@ -737,17 +745,31 @@
       const login = status.loggedIn
         ? '<span class="muted">' + esc(status.login) + "</span>"
         : "<strong>" + esc(t("notLoggedIn")) + "</strong>";
+      const kimi = status.providers?.kimi;
+      const kimiLine = !kimi
+        ? ""
+        : kimi.found
+          ? '<div class="strip-text"><strong>Kimi CLI</strong><span class="mono">' + esc(kimi.version) +
+            '</span><span class="faint">·</span><span class="muted">' + esc(t("kimiFound")) + "</span></div>"
+          : '<div class="strip-text"><strong>Kimi CLI</strong><span class="faint">·</span><span class="muted">' +
+            esc(t("kimiMissing")) + "</span></div>";
       $("status").innerHTML = strip(
         status.loggedIn ? "strip-ok" : "strip-warn",
         '<div class="strip-text"><strong>Codex CLI</strong><span class="mono">' + esc(status.version) +
-          '</span><span class="faint">·</span>' + login + "</div>",
+          '</span><span class="faint">·</span>' + login + "</div>" + kimiLine,
       );
     }
     renderDefaults();
   }
 
   const choiceOrigin = (source) =>
-    source === "plugin settings" ? t("fromSettings") : source === "bridge panel" ? t("fromPanel") : t("fromConfig");
+    source === "plugin settings"
+      ? t("fromSettings")
+      : source === "bridge panel"
+        ? t("fromPanel")
+        : source === "Kimi config"
+          ? t("fromKimiConfig")
+          : t("fromConfig");
 
   function renderDefaults() {
     const box = $("defaults");
@@ -758,7 +780,7 @@
       box.innerHTML = '<p class="muted" style="margin:0">' + esc(t("loading")) + "</p>";
       return;
     }
-    const models = state.status?.models ?? [];
+    const providers = state.status?.providers ?? {};
     const options = (items, current) =>
       items
         .map(
@@ -768,6 +790,8 @@
         )
         .join("");
     const rows = choices.map((choice) => {
+      const provider = choice.provider ?? "codex";
+      const models = providers[provider]?.models ?? (provider === "codex" ? state.status?.models ?? [] : []);
       const entry = models.find((model) => model.id === choice.model) ?? null;
       const efforts = entry ? entry.efforts : [];
       const effortItems = efforts.map((effort) => ({ value: effort, label: effort }));
@@ -777,20 +801,27 @@
       if (choice.model && !models.some((model) => model.id === choice.model)) {
         modelItems.push({ value: choice.model, label: choice.model });
       }
-      let source = t("chosenByCodex");
+      const providerItems = ["codex", "kimi"].map((name) => ({ value: name, label: name }));
+      let source = choice.providerSource
+        ? t("provider") + " — " + choiceOrigin(choice.providerSource)
+        : t("chosenByCodex");
       if (choice.modelSource && choice.effortSource === choice.modelSource) {
-        source = t("model") + " " + t("and") + " " + t("effort") + " — " + choiceOrigin(choice.modelSource);
+        source += "; " + t("model") + " " + t("and") + " " + t("effort") + " — " + choiceOrigin(choice.modelSource);
       } else if (choice.modelSource || choice.effortSource) {
         const parts = [];
         if (choice.modelSource) parts.push(t("model") + " — " + choiceOrigin(choice.modelSource));
         if (choice.effortSource) parts.push(t("effort") + " — " + choiceOrigin(choice.effortSource));
-        source = parts.join("; ");
+        source += "; " + parts.join("; ");
       }
-      const overridden = choice.modelSource === "bridge panel" || choice.effortSource === "bridge panel";
+      const overridden =
+        choice.providerSource === "bridge panel" || choice.modelSource === "bridge panel" || choice.effortSource === "bridge panel";
       return (
         '<div class="choice" data-kind="' + choice.kind + '">' +
         '<span class="choice-kind">' + esc(t(choice.kind)) + "</span>" +
         '<span class="choice-value">' +
+        '<select class="select" data-kind="' + choice.kind + '" data-field="provider" aria-label="' +
+          esc(t(choice.kind) + ": " + t("provider")) + '">' +
+        options(providerItems, provider) + "</select>" +
         '<select class="select" data-kind="' + choice.kind + '" data-field="model" aria-label="' +
           esc(t(choice.kind) + ": " + t("model")) + '">' +
         '<option value=""' + (choice.model ? "" : " selected") + ">" + esc(t("modelDefault")) + "</option>" +
@@ -811,7 +842,7 @@
     });
     box.innerHTML =
       (state.errors.defaults ? '<p class="error-line">' + esc(state.errors.defaults) + "</p>" : "") +
-      (!models.length && state.status?.catalogError
+      (!(providers.codex?.models ?? state.status?.models ?? []).length && state.status?.catalogError
         ? '<p class="error-line">' + esc(t("catalogDown", { message: state.status.catalogError })) + "</p>"
         : "") +
       rows.join("") +
@@ -936,6 +967,7 @@
   const shape = (job) =>
     [
       job.status,
+      job.provider ?? "codex",
       state.open.has(job.id),
       state.stopping.has(job.id),
       Boolean(state.results.get(job.id)),
@@ -978,6 +1010,7 @@
       (active ? (job.status === "running" ? '<i class="spinner"></i>' : ICONS.clock) : ICONS[job.status] ?? ICONS.cancelled) +
       "<span>" + esc(t(job.status)) + "</span></span>" +
       '<span class="small">' + esc(t(job.kind)) + "</span>" +
+      (job.provider === "kimi" ? '<span class="chip">Kimi</span>' : "") +
       (job.model ? '<span class="chip mono">' + esc(job.model) + "</span>" : "") +
       '<span class="spacer"></span>' + time + "</div>" +
       '<div class="job-title">' + esc(job.title) + "</div>" + detail +

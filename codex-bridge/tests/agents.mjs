@@ -160,14 +160,17 @@ const BRIDGE = "mcp__plugin_codex-bridge_codex-bridge__";
 const BUILTINS = new Set(["Read"]);
 // ZCode gives a subagent four turns unless the definition asks for more; waiting for Codex takes a few.
 const DEFAULT_MAX_TURNS = 4;
-// One agent per kind of task: its task tool(s), and the tools of ZCode itself it may use besides the bridge.
+// One agent per kind of task per provider: its task tool(s), the waiting tools, and the tools of ZCode itself.
 const EXPECTED = {
-  "codex-reviewer": { tasks: ["codex_review"], own: ["Read"] },
-  "codex-planner": { tasks: ["codex_plan"], own: [] },
-  "codex-runner": { tasks: ["codex_run"], own: [] },
-  "codex-fixer": { tasks: ["codex_review", "codex_run"], own: ["Read"] },
+  "codex-reviewer": { tasks: ["codex_review"], wait: ["codex_job", "codex_status", "codex_usage"], own: ["Read"] },
+  "codex-planner": { tasks: ["codex_plan"], wait: ["codex_job", "codex_status", "codex_usage"], own: [] },
+  "codex-runner": { tasks: ["codex_run"], wait: ["codex_job", "codex_status", "codex_usage"], own: [] },
+  "codex-fixer": { tasks: ["codex_review", "codex_run"], wait: ["codex_job", "codex_status", "codex_usage"], own: ["Read"] },
+  "kimi-reviewer": { tasks: ["kimi_review"], wait: ["codex_job", "codex_status", "codex_usage"], own: ["Read"] },
+  "kimi-planner": { tasks: ["kimi_plan"], wait: ["codex_job", "codex_status", "codex_usage"], own: [] },
+  "kimi-runner": { tasks: ["kimi_run"], wait: ["codex_job", "codex_status", "codex_usage"], own: [] },
+  "kimi-fixer": { tasks: ["kimi_review", "kimi_run"], wait: ["codex_job", "codex_status", "codex_usage"], own: ["Read"] },
 };
-const COMMON = ["codex_job", "codex_status", "codex_usage"];
 const RESERVED = ["general-purpose", "Explore"];
 const COLORS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"];
 const sameSet = (left, right) => [...left].sort().join() === [...right].sort().join();
@@ -235,7 +238,7 @@ try {
     );
     check(
       `${name}: the task tool(s), the waiting tools and nothing else`,
-      tools.length > 0 && sameSet(short, [...expected.tasks, ...COMMON, ...expected.own]),
+      tools.length > 0 && sameSet(short, [...expected.tasks, ...expected.wait, ...expected.own]),
       tools.join(", "),
     );
     const missing = tools.filter((tool) => tool.startsWith("mcp__") && !snapshot.has(tool));
@@ -256,7 +259,7 @@ try {
       COLORS.includes(values.color) && values.injectAgentsMd === false,
       `${values.color} ${values.injectAgentsMd}`,
     );
-    const mentioned = [...new Set(body.match(/codex_[a-z]+/g) ?? [])];
+    const mentioned = [...new Set(body.match(/(?:codex|kimi)_[a-z]+/g) ?? [])];
     check(
       `${name}: the prompt names its task tool and codex_job, and no tool it lacks`,
       expected.tasks.every((task) => mentioned.includes(task)) && mentioned.includes("codex_job") && mentioned.every((tool) => tools.includes(BRIDGE + tool)),

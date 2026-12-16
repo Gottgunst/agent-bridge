@@ -4,10 +4,13 @@
       "command": "node",
       "args": ["${CLAUDE_PLUGIN_ROOT}/server/index.mjs"],
       "env": {
+        "CODEX_BRIDGE_PLAN_PROVIDER": "${user_config.planProvider}",
         "CODEX_BRIDGE_PLAN_MODEL": "${user_config.planModel}",
         "CODEX_BRIDGE_PLAN_EFFORT": "${user_config.planEffort}",
+        "CODEX_BRIDGE_REVIEW_PROVIDER": "${user_config.reviewProvider}",
         "CODEX_BRIDGE_REVIEW_MODEL": "${user_config.reviewModel}",
         "CODEX_BRIDGE_REVIEW_EFFORT": "${user_config.reviewEffort}",
+        "CODEX_BRIDGE_RUN_PROVIDER": "${user_config.runProvider}",
         "CODEX_BRIDGE_RUN_MODEL": "${user_config.runModel}",
         "CODEX_BRIDGE_RUN_EFFORT": "${user_config.runEffort}"
       },

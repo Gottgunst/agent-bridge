@@ -1,4 +1,4 @@
-// Prompts sent to Codex. Codex reads them as its only instructions from the caller.
+// Prompts sent to the CLI agent (Codex or Kimi). The agent reads them as its only instructions from the caller.
 
 const READ_ONLY =
   "You are running for another coding agent that owns the work. You are in a read-only sandbox: " +
@@ -10,12 +10,19 @@ const WRITABLE =
   "you may change files under the current directory and run commands there, and nothing outside it. " +
   "Do not ask questions, because nobody will answer them. Only your final message is delivered back.";
 
+// Kimi runs without an OS sandbox, so the sandbox rules of the persona hold only as instructions.
+const sandboxNote = (provider) =>
+  provider === "kimi"
+    ? "\nYour CLI runs without an OS sandbox, so the sandbox rules above are instructions you must follow on your own."
+    : "";
+
 const section = (title, body) => (body ? `\n# ${title}\n${body}\n` : "");
 const bulletList = (items) => items.map((item) => `- ${item}`).join("\n");
 
-export function planPrompt({ objective, context, paths, followUp }) {
+export function planPrompt({ objective, context, paths, followUp, provider }) {
+  const persona = `${READ_ONLY}${sandboxNote(provider)}`;
   if (followUp) {
-    return `${READ_ONLY}
+    return `${persona}
 
 # Role
 You are the planner in an ongoing conversation. The caller owns the decisions and acts on your plan itself.
@@ -24,7 +31,7 @@ ${section("Request", objective)}${section("Context", context)}
 Write in the language of the Request. Answer the request, then restate only the plan sections that changed because of it.`;
   }
 
-  return `${READ_ONLY}
+  return `${persona}
 
 # Role
 You are the planner. The caller owns the decisions and will carry out the plan itself, so deliver something it can execute without repeating your analysis.
@@ -53,10 +60,11 @@ const RULES = `# Rules
 const RUN_DELIVERABLE =
   "Write in the language of the {label}: what you changed and where, how you verified it, and what is left undone or needs a decision.";
 
-// A task Codex carries out itself, with the right to change files.
-export function runPrompt({ objective, context, paths, followUp }) {
+// A task the agent carries out itself, with the right to change files.
+export function runPrompt({ objective, context, paths, followUp, provider }) {
+  const persona = `${WRITABLE}${sandboxNote(provider)}`;
   if (followUp) {
-    return `${WRITABLE}
+    return `${persona}
 
 # Role
 You are the executor in an ongoing conversation. The caller owns the decisions and reviews your work.
@@ -67,7 +75,7 @@ ${RULES}
 ${RUN_DELIVERABLE.replace("{label}", "Request")}`;
   }
 
-  return `${WRITABLE}
+  return `${persona}
 
 # Role
 You are the executor. The caller owns the decisions, reviews your work and commits it.
@@ -93,15 +101,21 @@ ${section("Intended behaviour of the change", criteria)}${section("Focus", focus
   )}`;
 }
 
-// Names the change for Codex in the same terms as the git flags of its built-in review.
+// Names the change in the same terms as the git flags of Codex's built-in review.
 export function describeScope(scope, base, commit) {
   if (scope === "branch") return `The changes of the current branch relative to \`${base}\` (\`git diff ${base}...HEAD\`).`;
   if (scope === "commit") return `The changes introduced by commit ${commit} (\`git show ${commit}\`).`;
   return "Uncommitted changes of this repository: staged, unstaged and untracked files (`git status`, `git diff HEAD`).";
 }
 
-export function filesReviewPrompt({ criteria, focus, context, paths }) {
-  return `${READ_ONLY}
+// The shape of a review answer, shared by every review path.
+const REVIEW_DELIVERABLE =
+  'Start with a one-line verdict, then list the findings you confirmed by reading the code, most severe first, each as ' +
+  '`[P1] title — path:line` followed by a short reason and a suggested fix ([P1] must fix, [P2] should fix, [P3] minor). ' +
+  'If there is nothing to fix, write "No blockers found" and list what you checked. Do not restate the code and do not praise it.';
+
+export function filesReviewPrompt({ criteria, focus, context, paths, provider }) {
+  return `${READ_ONLY}${sandboxNote(provider)}
 
 # Role
 You are the reviewer of a change owned by another coding agent. It will act on confirmed problems, not on impressions.
@@ -110,5 +124,20 @@ ${section("Scope", `Review these files as they are now:\n${bulletList(paths)}`)}
     criteria,
   )}${section("Focus", focus)}${section("Context", context)}
 # Deliverable
-Write in the language of "Intended behaviour of the change", or in English when it is empty. Start with a one-line verdict, then list the findings you confirmed by reading the code, most severe first, each as \`[P1] title — path:line\` followed by a short reason and a suggested fix ([P1] must fix, [P2] should fix, [P3] minor). If there is nothing to fix, write "No blockers found" and list what you checked. Do not restate the code and do not praise it.`;
+Write in the language of "Intended behaviour of the change", or in English when it is empty. ${REVIEW_DELIVERABLE}`;
+}
+
+// A review of a git scope for a CLI without a built-in review mode: the scope is named in the prompt and the
+// reviewer reads the diff itself.
+export function guidedReviewPrompt({ scope, criteria, focus, context, provider }) {
+  return `${READ_ONLY}${sandboxNote(provider)}
+
+# Role
+You are the reviewer of a change owned by another coding agent. It will act on confirmed problems, not on impressions. Run the git commands the scope names and read the code they touch.
+${section("Scope of the change", scope)}${section(
+    "Intended behaviour of the change",
+    criteria,
+  )}${section("Focus", focus)}${section("Context", context)}
+# Deliverable
+Write in the language of "Intended behaviour of the change", or in English when it is empty. If nothing needs fixing, say so explicitly and list what you checked. ${REVIEW_DELIVERABLE}`;
 }
