@@ -2,27 +2,26 @@
 
 [English](README.en.md) · [Русский](README.md)
 
-A ZCode plugin that delegates planning, code review and execution to Codex, plus a review-plus-fix loop: Codex finds the findings and fixes the confirmed ones. It works through the installed Codex CLI and your ChatGPT login — no OpenAI API keys. Planning and review only read the project; execution works in a separate git worktree by default. A panel with plan quota, model defaults and jobs opens next to the session, and `codex-reviewer`, `codex-planner`, `codex-runner` and `codex-fixer` appear in the subagent list.
+A ZCode plugin that delegates planning, code review and execution to two CLI agents — Codex and Kimi — plus a review-plus-fix loop: the agent finds the findings and fixes the confirmed ones. Codex works through the installed Codex CLI and your ChatGPT login — no OpenAI API keys; Kimi works through Kimi Code CLI and your `kimi login`. Planning and review only read the project; execution works in a separate git worktree by default. A panel with plan quota, provider and model defaults and jobs opens next to the session, and `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` and their twins `kimi-reviewer`, `kimi-planner`, `kimi-runner`, `kimi-fixer` appear in the subagent list. The same piece of work can go to both networks in parallel — for example, a Codex review and a Kimi review at the same time.
 
 ## How to use it
 
-- Ask the assistant in your own words: "send the uncommitted changes in project X to Codex for review, check the error handling", "have Codex plan the payments feature" or "have Codex add the discounts".
-- `/codex-review` — review of files, a branch or a commit; without an argument it reviews the uncommitted changes.
-- `/codex-fix` — the whole loop: review, verification of the findings against the code, and Codex fixes the confirmed ones in the project directory; no auto-commit.
+- Ask the assistant in your own words: "send the uncommitted changes in project X to Codex for review, check the error handling", "have Codex plan the payments feature" or "have Codex add the discounts". The same works for Kimi: "send it to Kimi for review", "have Kimi do it", "review in both networks in parallel".
+- `/codex-review` — review of files, a branch or a commit; without an argument it reviews the uncommitted changes. `/kimi-review` — the same by Kimi; started together, they run in parallel.
+- `/codex-fix` — the whole loop: review, verification of the findings against the code, and the agent fixes the confirmed ones in the project directory; no auto-commit. `/kimi-fix` — the same for Kimi.
 - `/codex-plan` — a plan, or a refinement of an earlier one.
-- `/codex-run` — have Codex carry out a task and change files.
-- `/codex-sub-review`, `/codex-sub-plan`, `/codex-sub-run`, `/codex-sub-fix` — the same, but always through a subagent: the job goes to the background by your choice, not at the assistant's discretion.
-- `/codex` — a summary that costs no quota: settings, models, plan usage, session jobs.
-- **The Codex Bridge panel** — opens next to a session from the panels button and shows the same things live, without spending quota.
-- **Subagents** — "let codex-reviewer look at the branch": the job goes to the background and the assistant receives a finished report. Details below, in "Subagents".
+- `/codex-run` — have Codex carry out a task and change files. `/kimi-plan` and `/kimi-run` — the same for Kimi.
+- `/codex-sub-review`, `/codex-sub-plan`, `/codex-sub-run`, `/codex-sub-fix` — the same, but always through a subagent: the job goes to the background by your choice, not at the assistant's discretion. `/kimi-sub-review`, `/kimi-sub-plan`, `/kimi-sub-run`, `/kimi-sub-fix` — their twins for Kimi.
+- `/codex` — a summary that costs no quota: both CLIs, settings, models, session jobs.
 
 ## The panel
 
 The panel shows:
 
-- **Plan quota** — the five-hour and weekly windows with reset timers, rate-limit reset credits and token statistics; an exhausted limit is called out separately.
-- **Model defaults** — for planning, review and execution: model and effort are picked from dropdowns of the available models and saved at once. Next to them you can see where the current value comes from; an unsupported combination is highlighted, and "reset" hands control back to the plugin settings.
-- **Session jobs** — status, elapsed time, command count and what Codex is doing right now. A job can be stopped; a finished one can be expanded and its result copied.
+- **CLI status** — Codex and Kimi Code: whether each is found, and the version; for Codex also whether it is logged in, for Kimi a reminder about `kimi login`, because its login state is not visible headless.
+- **Plan quota** — the five-hour and weekly Codex windows with reset timers, rate-limit reset credits and token statistics; an exhausted limit is called out separately. Kimi has no headless usage report.
+- **Provider and model defaults** — for planning, review and execution: provider (codex or kimi), model and effort are picked from dropdowns and saved at once. The model list follows the provider. Next to them you can see where the current value comes from; an unsupported combination is highlighted, and "reset" hands control back to the plugin settings.
+- **Session jobs** — status, elapsed time, command count and what the agent is doing right now; Kimi jobs carry a "Kimi" badge. A job can be stopped; a finished one can be expanded and its result copied.
 
 While something is running, the panel reads the jobs every 2 seconds, otherwise less often; a hidden panel reads nothing. Theme, fonts and language follow ZCode (Russian or English). Only the jobs started in the same session are visible.
 
@@ -38,15 +37,16 @@ A choice made in the panel is saved to `~/.codex-bridge/settings.json` and appli
 
 | Tool | Purpose |
 | --- | --- |
-| `codex_status` | No quota: is Codex found and logged in, the default settings, the available models |
-| `codex_usage` | No quota: plan window usage, reset times, reset credits, token statistics |
-| `codex_defaults` | Show or save the default model and effort for plan/review/run; the panel saves through it too |
-| `codex_plan` | A plan for the repository, or a refinement in the same conversation (`thread_id`) |
-| `codex_review` | Review: uncommitted changes, a branch against `base`, one commit, or specific files |
-| `codex_run` | Execution: Codex changes files; the only bridge tool that writes |
-| `codex_job` | Wait for a job, list the session's jobs, or stop one |
+| `codex_status` | No quota: are Codex and Kimi found, is Codex logged in, the defaults, the models of both |
+| `codex_usage` | No quota: Codex plan window usage, reset times, reset credits, token statistics. Kimi has no headless report |
+| `codex_defaults` | Show or save the default provider, model and effort for plan/review/run; the panel saves through it too |
+| `codex_plan` | A plan for the repository, or a refinement in the same conversation (`thread_id`); `provider: "kimi"` hands the work to Kimi |
+| `codex_review` | Review: uncommitted changes, a branch against `base`, one commit, or specific files; `provider` picks the network |
+| `codex_run` | Execution: the agent changes files — a bridge tool that writes |
+| `kimi_plan`, `kimi_review`, `kimi_run` | The same three calls pinned to Kimi: handy to hand work to Kimi in words, or to run next to Codex |
+| `codex_job` | Wait for a job, list the session's jobs, or stop one — shared by both providers |
 
-Plans are kept in the Codex history so you can return to them. Reviews run without a saved session.
+Plans are kept in the Codex history so you can return to them. Reviews run without a saved session. Kimi saves every job as a session automatically, and the `thread_id` of its result is that session's id.
 
 ### Execution
 
@@ -56,9 +56,23 @@ Plans are kept in the Codex history so you can return to them. Reviews run witho
 - If an execution does not finish — stopped, crashed, or out of time — the bridge removes its own worktree and the branch made for it: there is nothing in them worth keeping. A follow-up's directory is not the bridge's, and it is left alone.
 - Worktrees live in `~/.codex-bridge/worktrees`. Merging the branch and deleting the worktree of a finished execution is up to you.
 
+## Kimi Code CLI
+
+The second provider is Moonshot AI's [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) (binary `kimi`). Not to be confused with the archived Python package `kimi-cli`.
+
+- **Install and login:** `npm install -g @moonshot-ai/kimi-code`, then `kimi login` (a Kimi Code subscription; on Windows the CLI runs on top of Git Bash). A Moonshot platform key also works if it is set in `~/.kimi-code/config.toml`.
+- **Choosing Kimi:** the `provider: "kimi"` argument, a Kimi model in `model` (for example `kimi-code/kimi-for-coding` or `kimi-code/k3.1-pro`), or the `kimi_plan`/`kimi_review`/`kimi_run` tools.
+- **Differences from Codex:**
+  - no OS sandbox: for planning and review, "change nothing" holds as an instruction in the prompt — for a guaranteed read-only, use Codex;
+  - the reasoning effort comes only from `~/.kimi-code/config.toml` (the `[thinking]` section); the `effort` argument does not reach Kimi, and the bridge says so;
+  - no usage or token report: `codex_usage` and the panel show Codex only, and Kimi jobs carry no `Plan usage` line;
+  - the prompt is handed over as a file: the Windows command-line limit does not cap the size of a task.
+- **Parallel work:** the job registry is shared, two slots by default (`CODEX_BRIDGE_MAX_CONCURRENT`), so Codex and Kimi run at the same time; both are visible in `codex_job` and the panel.
+- **Worktrees** of Kimi get branches prefixed `kimi/…`, Codex ones `codex/…`; the rest (the bridge commits, unfinished work is discarded) works the same.
+
 ## Subagents
 
-The plugin ships four ZCode subagents. They appear in the type list next to the built-in `Explore` and `general-purpose` as `codex-bridge:<name>` and, when unique, as the bare `<name>`.
+The plugin ships eight ZCode subagents — four per provider. They appear in the type list next to the built-in `Explore` and `general-purpose` as `codex-bridge:<name>` and, when unique, as the bare `<name>`.
 
 | Subagent | What it does | Tools |
 | --- | --- | --- |
@@ -66,6 +80,10 @@ The plugin ships four ZCode subagents. They appear in the type list next to the 
 | `codex-planner` | Has Codex write or refine a plan and returns the plan in full | `codex_plan`, `codex_job`, `codex_status`, `codex_usage` |
 | `codex-runner` | Has Codex carry out a task and returns the changes, the branch and the commit | `codex_run`, `codex_job`, `codex_status`, `codex_usage` |
 | `codex-fixer` | Review plus fix: Codex corrects the confirmed findings in the project directory, no auto-commit | `codex_review`, `codex_run`, `codex_job`, `codex_status`, `codex_usage`, `Read` |
+| `kimi-reviewer` | Like `codex-reviewer`, but Kimi does the review — the second network, fit for a parallel review | `kimi_review`, `codex_job`, `codex_status`, `codex_usage`, `Read` |
+| `kimi-planner` | Like `codex-planner`, but Kimi writes the plan | `kimi_plan`, `codex_job`, `codex_status`, `codex_usage` |
+| `kimi-runner` | Like `codex-runner`, but Kimi executes in a `kimi/…` worktree | `kimi_run`, `codex_job`, `codex_status`, `codex_usage` |
+| `kimi-fixer` | Review plus fix by Kimi in the project directory, no auto-commit | `kimi_review`, `kimi_run`, `codex_job`, `codex_status`, `codex_usage`, `Read` |
 
 A subagent is a wrapper around the bridge, not Codex itself. Its model is the ZCode model, not Codex: in this ZCode build the external agents (`codex`, `claude`, `gemini`) are not available as a subagent's brain. The model is inherited from the session unless the definition sets `model`.
 
@@ -87,14 +105,17 @@ They live in ZCode: **Settings → Plugins → Codex Bridge**. An empty value me
 
 | Setting | Meaning |
 | --- | --- |
+| Provider for planning | Who runs `codex_plan` by default: codex or kimi |
 | Model for planning | The model of `codex_plan`, if the call does not name one |
 | Effort for planning | The effort of `codex_plan`, if the call does not name one |
+| Provider for review | Who runs `codex_review` by default |
 | Model for review | The model of `codex_review`, if the call does not name one |
 | Effort for review | The effort of `codex_review`, if the call does not name one |
+| Provider for execution | Who runs `codex_run` by default |
 | Model for execution | The model of `codex_run`, if the call does not name one |
 | Effort for execution | The effort of `codex_run`, if the call does not name one |
 
-The `model` and `effort` arguments of a call override everything for that one call. Below them, in order: the choice saved in the panel (`codex_defaults`), then the plugin settings, then the Codex setting, then Codex decides by itself. `codex_status` lists the models and each one's efforts. The bridge validates the combination before calling Codex: Codex itself silently accepts an effort its model does not support. When a value is unusable, the bridge names its source — an argument, the panel or a setting — and rejects the call.
+The `provider`, `model` and `effort` arguments of a call override everything for that one call. Below them, in order: the choice saved in the panel (`codex_defaults`), then the plugin settings, then the CLI setting (`~/.codex/config.toml` or `~/.kimi-code/config.toml`), then the CLI decides by itself. `codex_status` lists the models and each one's efforts. The bridge validates the combination before calling: a model is checked against its provider's list, an effort against the model's efforts, and a model of one provider under the other is rejected with a hint. When a value is unusable, the bridge names its source — an argument, the panel or a setting — and rejects the call.
 
 A choice saved in the panel applies from the next job; no session restart is needed. The server reads the plugin settings at startup: if you changed them, start a new task.
 
@@ -108,22 +129,25 @@ They are set as server environment variables in `.mcp.json` (the `env` field):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `CODEX_BRIDGE_PLAN_PROVIDER`, `CODEX_BRIDGE_REVIEW_PROVIDER`, `CODEX_BRIDGE_RUN_PROVIDER` | empty | The default provider of a role: `codex` or `kimi` |
 | `CODEX_BRIDGE_PLAN_MODEL`, `CODEX_BRIDGE_PLAN_EFFORT` | empty | The planning settings, at the environment level |
 | `CODEX_BRIDGE_REVIEW_MODEL`, `CODEX_BRIDGE_REVIEW_EFFORT` | empty | The review settings |
 | `CODEX_BRIDGE_RUN_MODEL`, `CODEX_BRIDGE_RUN_EFFORT` | empty | The execution settings |
 | `CODEX_BRIDGE_CODEX` | unset | Path to the Codex executable, if the automatic search does not fit |
+| `CODEX_BRIDGE_KIMI` | unset | Path to the Kimi executable (`kimi`), if the automatic search does not fit |
 | `CODEX_BRIDGE_WORKTREE_ROOT` | `~/.codex-bridge/worktrees` | Where the bridge creates execution worktrees |
-| `CODEX_BRIDGE_HOME` | `~/.codex-bridge` | Where the bridge keeps the model choices saved from the panel (`settings.json`) |
-| `CODEX_BRIDGE_TIMEOUT_MS` | `1200000` | The limit for one job, after which Codex is stopped |
-| `CODEX_BRIDGE_MAX_CONCURRENT` | `2` | How many Codex jobs run at the same time |
-| `CODEX_BRIDGE_DEBUG` | off | A trace of the Codex search on stderr |
+| `CODEX_BRIDGE_HOME` | `~/.codex-bridge` | Where the bridge keeps the provider and model choices saved from the panel (`settings.json`) |
+| `CODEX_BRIDGE_TIMEOUT_MS` | `1200000` | The limit for one job, after which the agent is stopped |
+| `CODEX_BRIDGE_MAX_CONCURRENT` | `2` | How many jobs run at the same time; both providers share the slots |
+| `CODEX_BRIDGE_DEBUG` | off | A trace of the CLI search on stderr |
 
 ## Requirements
 
-- Codex CLI (`npm install -g @openai/codex`) and a completed login (`codex login`).
+- Codex CLI (`npm install -g @openai/codex`) and a completed login (`codex login`) — the primary provider.
+- Kimi Code CLI (`npm install -g @moonshot-ai/kimi-code`) and a completed login (`kimi login`) — for the second provider; without it the `kimi_*` tools and the `kimi` provider are unavailable, everything else works.
 - ZCode finds `node` for MCP servers on its own; a global Node is not needed.
 
-The plugin looks for the Codex executable in the `CODEX_BRIDGE_CODEX` override, in `PATH`, and in the global installs of npm, fnm and pnpm. The models, the quota windows and the token statistics are read through `codex app-server` and cost no quota.
+The plugin looks for the Codex executable in the `CODEX_BRIDGE_CODEX` override, in `PATH`, and in the global installs of npm, fnm and pnpm; Kimi — in `CODEX_BRIDGE_KIMI`, in `PATH` and in the global npm installs. The models, the quota windows and the token statistics of Codex are read through `codex app-server` and cost no quota.
 
 ## How the panel works
 
@@ -131,12 +155,13 @@ The panel is the `ui/panel.html` page, served by the bridge's server as an MCP r
 
 ## Limitations
 
-- Codex does not see the ZCode conversation: constraints and accepted decisions are passed in `context`.
+- The agent does not see the ZCode conversation: constraints and accepted decisions are passed in `context`.
 - Every Codex conversation carries a large fixed context from global instructions. On a small repository a review took from 11 seconds on `gpt-6-luna` to 81 seconds on `gpt-6.2-sol`, a plan from 19 seconds to a minute and a half and from 60 to 190 thousand input tokens, most of them cached.
-- Codex findings are sometimes imprecise in the details: check them against the code before fixing.
+- The agents' findings are sometimes imprecise in the details: check them against the code before fixing.
 - In a directory without git, the `uncommitted`, `branch` and `commit` review scopes are unavailable: use `files`, and for execution `where: in-place`.
 - Codex cannot write to the shared `.git` directory from a linked worktree, which is why the bridge commits.
-- A subagent does not make Codex the brain of ZCode: the ZCode model does the reasoning, and Codex only carries out the task it is given, through the bridge.
+- Kimi has no OS sandbox and no headless usage report, and the bridge cannot see its login state. The stream-json format and the model list may change in a newer Kimi Code CLI — on a mismatch a Kimi job returns an error, and the bridge keeps working for Codex.
+- A subagent does not make the CLI the brain of ZCode: the ZCode model does the reasoning, and the CLI only carries out the task it is given, through the bridge.
 
 ## When the Windows sandbox refuses to write
 
@@ -155,16 +180,16 @@ takeown /F "D:\work\project\.git"
 
 ```bash
 node tests/smoke.mjs tools                               # the tool list
-node tests/smoke.mjs status                              # Codex, settings and models, no quota
+node tests/smoke.mjs status                              # both CLIs, settings and models, no quota
 node tests/smoke.mjs call codex_usage '{}'               # quota windows and token statistics, no quota
 node tests/smoke.mjs call codex_review '{"cwd": "D:/work/project", "scope": "uncommitted", "model": "gpt-6-luna"}'
 node tests/jobs.mjs D:/work/project                      # scenario: a job without waiting, the result, a cancellation
 node tests/run.mjs D:/work/project                       # scenario of an execution stopped by hand
 ```
 
-The `codex_plan`, `codex_review` and `codex_run` calls of this client do real Codex work and spend ChatGPT quota.
+The `codex_plan`, `codex_review`, `codex_run` calls and their `kimi_*` twins of this client do real work and spend plan quota.
 
-The panel scenarios spend no quota: the bridge talks to a stand-in for Codex (`tests/fake-codex.mjs` answers every bridge command with plausible data; your real `~/.codex/config.toml` is not read).
+The panel scenarios spend no quota: the bridge talks to stand-ins for the CLIs (`tests/fake-codex.mjs` and `tests/fake-kimi.mjs` answer every bridge command with plausible data; your real configs are not read).
 
 ```bash
 node tests/panel.mjs            # server: the page as a resource, tool data, jobs of every state
