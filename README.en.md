@@ -7,15 +7,16 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 ## What you get
 
 - **Plan, review, execute** — the agent reads your project or edits files in a separate git worktree (`codex/…` or `kimi/…` branches); refine plans and continue executions via `thread_id`.
-- **Two providers in parallel** — work goes to Codex by default; `provider: "kimi"`, the `kimi_plan`/`kimi_review`/`kimi_run` tools or the `/kimi-*` commands hand it to Kimi, and two job slots let a review run in both networks at once.
+- **Two providers in parallel** — `provider: "kimi"`, the `kimi_plan`/`kimi_review`/`kimi_run` tools or the `/kimi-*` commands hand work to Kimi. Two job slots let a review run in both networks at once.
 - **Review plus fix** — the agent finds the findings, they are verified against the code, and the same agent fixes only the confirmed ones in your project directory. No auto-commit.
-- **Session panel** — ChatGPT plan quota with reset timers, provider, model and effort dropdowns saved as defaults, live jobs: stop, expand, copy the result.
+- **Session panel** — ChatGPT and Kimi Code quotas, reset timers and live jobs. Stop a job, or expand and copy a finished result. When the job list is empty, click `/codex-plan`, `/codex-review`, `/codex-run`, `/kimi-plan`, `/kimi-review` or `/kimi-run` (or focus a command and press Enter or Space) to copy the command and see "Copied".
+- **Default providers and models** — for planning, review and execution, the panel shows separate Codex and Kimi rows, each with model and effort dropdowns, the source of the values and a reset for saved choices. Two buttons choose the provider for calls that omit `provider` and mark the active choice. Codex is the fallback when no provider is configured.
 - **Eight subagents** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` and their `kimi-*` twins run long work in the background and return a finished report; the reviewer checks every finding against the code.
-- **Quota-free summaries** — `codex_status`, `codex_usage`, `codex_defaults` and the panel talk to Codex through `app-server` and never spend plan windows.
+- **Quota-free summaries** — the `providers.kimi.loggedIn` field in `codex_status` indicates whether a Kimi login is stored. After the ChatGPT windows, `codex_usage` reports the Kimi Code five-hour window, the weekly window when present, monthly caps (total and coding), and the extra-usage wallet balance from `/usages`, the endpoint used by Kimi CLI's `/usage`. When the bridge can find Codex CLI, the panel shows Kimi quota below the ChatGPT section even if it cannot read the ChatGPT plan. If Kimi quota is unavailable, the panel gives the reason and localizes known reasons in Russian and English.
 
 ![The Agent Bridge panel in ZCode: plan quota, model defaults, session jobs](docs/screenshots/panel.png)
 
-*The panel next to a session (ZCode dark theme): plan quota with timers, model and effort pickers with their source, a command hint.*
+*The panel next to a session in ZCode's dark theme.*
 
 ## Install
 
@@ -36,6 +37,12 @@ You need [ZCode](https://zcode.ai) and the [Codex CLI](https://github.com/openai
 - `/codex-sub-review …`, `/codex-sub-fix …` (and `/kimi-sub-*`) — the same through a subagent: the job runs in the background and returns a finished report.
 - `/codex` — a one-call summary that costs no quota: both CLIs, settings, models, session jobs.
 
+To save a model or effort, pass `kind` (`plan`, `review` or `run`), the slot's `provider` (`codex` or `kimi`), and `model` and/or `effort` to `codex_defaults`. A `null` value lets the CLI pick. Use `default_provider` to set the routing provider for that kind. With `reset: true`, pass `provider` to drop the saved slot, or omit it to reset both slots and the routing provider.
+
+Saved panel choices take precedence over per-kind settings in Settings → Plugins → Agent Bridge. The plugin's model and effort settings apply to the Codex slot, which also reads older flat `model` and `effort` values. Kimi takes its effort from `~/.kimi-code/config.toml`.
+
+The Kimi access token lasts fifteen minutes. If it expires and a refresh token is stored, the bridge runs `kimi login` to renew it without opening a browser or spending quota. If the CLI has cleared both tokens after revocation, the bridge asks you to run `kimi login` manually. If a renewal falls into the device-code flow, the bridge stops the process and the panel reports that the CLI opened the login page.
+
 The full documentation — tools, subagents, settings, how the panel works and the limitations — lives in [agent-bridge/README.en.md](agent-bridge/README.en.md).
 
 ## Development
@@ -44,8 +51,8 @@ The tests need no keys and spend no quota: the server and the page are checked a
 
 ```bash
 cd agent-bridge
-node tests/panel.mjs        # server: 46+ checks
-node tests/panel-page.mjs   # page: 61 checks on a small DOM model under Node
+node tests/panel.mjs        # server
+node tests/panel-page.mjs   # page on a DOM model under Node
 node tests/agents.mjs       # subagents: full checks with ZCODE_BUNDLE pointing at your zcode.cjs
 ```
 
