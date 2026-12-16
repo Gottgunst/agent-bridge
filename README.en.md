@@ -1,6 +1,6 @@
 # Agent Bridge
 
-**Русский** · [English](README.en.md)
+[Русский](README.md) · **English**
 
 A [ZCode](https://zcode.ai) plugin that delegates planning, code review, execution — and a review-plus-fix loop — to two CLI agents, Codex and Kimi. Codex runs through your ChatGPT login, Kimi through `kimi login`; no API keys needed.
 
@@ -20,7 +20,7 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 
 ## Install
 
-You need [ZCode](https://zcode.ai) and the [Codex CLI](https://github.com/openai/codex) logged in with ChatGPT (a ChatGPT subscription). For the second provider — the [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) with `kimi login`; without it everything else works as before.
+You need [ZCode](https://zcode.ai) and the CLI for the provider you want to use. For Codex, install the [Codex CLI](https://github.com/openai/codex) and run `codex login` with a ChatGPT subscription. For Kimi, install the [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) and run `kimi login`. You can set up both providers.
 
 1. Settings → Plugins → **Marketplace Sources** → add this repository's URL (or a local path to it) as a source.
 2. Marketplace → Personal → **Agent Bridge** → Install.
@@ -39,7 +39,7 @@ You need [ZCode](https://zcode.ai) and the [Codex CLI](https://github.com/openai
 
 To save a model or effort, pass `kind` (`plan`, `review` or `run`), the slot's `provider` (`codex` or `kimi`), and `model` and/or `effort` to `codex_defaults`. A `null` value lets the CLI pick. Use `default_provider` to set the routing provider for that kind. With `reset: true`, pass `provider` to drop the saved slot, or omit it to reset both slots and the routing provider.
 
-Saved panel choices take precedence over per-kind settings in Settings → Plugins → Agent Bridge. The plugin's model and effort settings apply to the Codex slot, which also reads older flat `model` and `effort` values. Kimi takes its effort from `~/.kimi-code/config.toml`.
+Saved panel choices take precedence over per-kind settings in Settings → Plugins → Agent Bridge. The plugin's model and effort settings apply to the Codex slot. When the bridge reads an older saved model, it places it in the slot of the provider used for that kind of work, including a provider inherited from the plugin settings. Kimi takes its effort from `~/.kimi-code/config.toml`.
 
 The Kimi access token lasts fifteen minutes. If it expires and a refresh token is stored, the bridge runs `kimi login` to renew it without opening a browser or spending quota. If the CLI has cleared both tokens after revocation, the bridge asks you to run `kimi login` manually. If a renewal falls into the device-code flow, the bridge stops the process and the panel reports that the CLI opened the login page.
 

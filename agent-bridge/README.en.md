@@ -1,8 +1,8 @@
 # Agent Bridge
 
-[English](README.en.md) · [Русский](README.md)
+[Русский](README.md) · **English**
 
-A ZCode plugin that delegates planning, code review and execution to two CLI agents — Codex and Kimi — plus a review-plus-fix loop: the agent finds the findings and fixes the confirmed ones. Codex works through the installed Codex CLI and your ChatGPT login — no OpenAI API keys; Kimi works through Kimi Code CLI and your `kimi login`. Planning and review only read the project; execution works in a separate git worktree by default. A panel with plan quota, provider and model defaults and jobs opens next to the session, and `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` and their twins `kimi-reviewer`, `kimi-planner`, `kimi-runner`, `kimi-fixer` appear in the subagent list. The same piece of work can go to both networks in parallel — for example, a Codex review and a Kimi review at the same time.
+A ZCode plugin that delegates planning, code review and execution to two CLI agents — Codex and Kimi — plus a review-plus-fix loop: the agent finds the findings and fixes the confirmed ones. Codex works through the installed Codex CLI and your ChatGPT login — no OpenAI API keys; Kimi works through Kimi Code CLI and your `kimi login`. Codex runs planning and review in read-only mode. For Kimi, this restriction comes from the prompt. Execution works in a separate git worktree by default. A panel with plan quota, provider and model defaults and jobs opens next to the session, and `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` and their twins `kimi-reviewer`, `kimi-planner`, `kimi-runner`, `kimi-fixer` appear in the subagent list. The same piece of work can go to both networks in parallel — for example, a Codex review and a Kimi review at the same time.
 
 ## How to use it
 
@@ -125,7 +125,11 @@ Without arguments, `codex_defaults` shows all slots and routes. Pass only `kind`
 - `default_provider` sets the provider for calls that omit `provider`.
 - `reset: true` with `provider` drops that saved slot. Omit `provider` to reset both slots and the saved routing provider for that kind of work.
 
-A choice saved in the older flat shape — a provider with one `model` and `effort` — is read as its provider being the routing provider and the model going to that provider's slot; an effort saved for Kimi is dropped, because Kimi takes none from the bridge. `codex_status` shows slots, routes, models and their efforts. While the model list is available, the bridge checks an explicitly named model against its provider's list and Codex effort against the model's supported efforts, and the message for an unsupported value names its source. When Codex's `app-server` does not answer, the model is passed on as named and `codex_status` names the error.
+An older `codex_defaults` call with just `kind` and `provider` still changes the routing provider. In this call, `provider: null` falls back to the plugin settings and keeps both slots. When saving a slot's `model` or `effort`, include `default_provider` if you also want to change the routing provider in the same call.
+
+When reading older settings, the bridge moves the saved model to the slot of the provider previously used for that kind of work. It uses the saved provider first, then the plugin setting, then Codex. A saved provider remains the routing provider. For Kimi, the bridge moves only the model and Kimi reads its effort from its config.
+
+`codex_status` shows the slots, routing providers, models and their supported efforts. The bridge rejects an explicitly named model when its name identifies it as belonging to another provider. When the catalog is available, it also checks the model against the selected provider's list and checks Codex effort against the model's supported efforts. The error names the source of the value. If Codex's `app-server` fails, `codex_status` reports the error and the bridge skips the Codex catalog check. The bridge uses a built-in catalog for Kimi.
 
 A choice saved in the panel applies from the next job; no session restart is needed. The server reads the plugin settings at startup: if you changed them, start a new task.
 
@@ -157,8 +161,8 @@ They are set as server environment variables in `.mcp.json` (the `env` field):
 
 ## Requirements
 
-- Codex CLI (`npm install -g @openai/codex`) and a completed login (`codex login`) — the primary provider.
-- Kimi Code CLI (`npm install -g @moonshot-ai/kimi-code`) and a completed login (`kimi login`) — for the second provider; without it the `kimi_*` tools and the `kimi` provider are unavailable, everything else works.
+- To use Codex, install the Codex CLI (`npm install -g @openai/codex`) and run `codex login`.
+- To use Kimi, install the Kimi Code CLI (`npm install -g @moonshot-ai/kimi-code`) and run `kimi login`. Kimi jobs and quota reporting also work with only the Kimi Code CLI installed.
 - ZCode finds `node` for MCP servers on its own; a global Node is not needed.
 
 The plugin looks for the Codex executable in the `AGENT_BRIDGE_CODEX` override, in `PATH`, and in the global installs of npm, fnm and pnpm; Kimi — in `AGENT_BRIDGE_KIMI`, in `PATH` and in the global npm installs. The models, the quota windows and the token statistics of Codex are read through `codex app-server` and cost no quota.
