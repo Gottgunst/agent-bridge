@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Delegate planning, code review and execution to Codex CLI or Kimi Code CLI through your existing logins (no API keys), with a panel for plan quota, provider and model defaults, live jobs, and subagents that hand work to either agent in the background.",
   "author": {
     "name": "GottGunst"
