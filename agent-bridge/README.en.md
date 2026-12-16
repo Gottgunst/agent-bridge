@@ -21,7 +21,7 @@ A ZCode plugin that delegates planning, code review and execution to two CLI age
 The panel shows:
 
 - **CLI status** — whether Codex and Kimi Code are found, their versions, whether Codex is logged in and whether a Kimi login is stored.
-- **Plan quota** — the five-hour and weekly Codex windows with reset timers, rate-limit reset credits and token statistics. An exhausted limit is called out separately. When the bridge can find Codex CLI, the panel shows Kimi Code quota below the ChatGPT section even if it cannot read the ChatGPT plan. If Kimi quota is unavailable, the panel gives the reason. Known reasons are localized in Russian and English.
+- **Plan quota** — the five-hour and weekly Codex windows with reset timers, rate-limit reset credits and token statistics. An exhausted limit is called out separately. The panel shows the Kimi Code quota below the ChatGPT section, even when the ChatGPT plan cannot be read or Codex CLI is not installed. If Kimi quota is unavailable, the panel gives the reason. Known reasons are localized in Russian and English.
 - **Default providers and models** — a separate block for planning, review and execution. Codex and Kimi buttons choose the provider for calls that omit `provider` and mark the active choice. Each block has two rows, Codex and Kimi, with their own model and effort dropdowns and a line showing the source of the values (the panel, plugin settings, Codex config or Kimi config). Changes save immediately, warnings flag unsupported values, and the reset button in a row drops the saved choice for that slot.
 - **Session jobs** — status, elapsed time, command count and what the agent is doing right now. Kimi jobs carry a "Kimi" badge. Stop a job, or expand and copy a finished result. In an empty list, click `/codex-plan`, `/codex-review`, `/codex-run`, `/kimi-plan`, `/kimi-review` or `/kimi-run` (or focus a command and press Enter or Space) to copy it to the clipboard and see "Copied".
 
@@ -91,7 +91,7 @@ A subagent is a wrapper around the bridge, not Codex itself. Its model is the ZC
 
 Subagents start in three ways: the assistant decides on its own (from a request in words), you name the subagent ("let codex-reviewer look at the branch"), or you use the `/codex-sub-review`, `/codex-sub-plan`, `/codex-sub-run` commands — in the last case the background is guaranteed. Never run the same piece of work twice — as a subagent and directly: running jobs are listed by `codex_job` and in the panel.
 
-A job through a subagent uses its provider's plan quota and some ZCode model tokens. The subagent has few tools and a short prompt.
+A job through a subagent uses its provider's plan quota and some ZCode model tokens — not many, because the subagent has few tools and a short prompt.
 
 - the job runs in the background and does not occupy the assistant's context: only the final report comes back;
 - several jobs run in parallel — with each other and with the assistant's own work;
