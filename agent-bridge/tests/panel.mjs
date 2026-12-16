@@ -2,7 +2,7 @@
 // to the text. Spends no quota: the bridge talks to the stand-in for Codex (tests/fake-codex.mjs).
 // Usage: node tests/panel.mjs               check the data
 //        node tests/panel.mjs --serve 4173  the same, then serve the page in a stand-in host for a browser
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import http from "node:http";
 import os from "node:os";
@@ -85,14 +85,17 @@ try {
   check("status carries data", status.data?.found === true && status.data.loggedIn === true && typeof status.data.version === "string");
   check("kimi is reported too", status.data?.providers?.kimi?.found === true && status.data.providers.kimi.models?.length === 4);
   check(
-    "three default choices with sources",
-    status.data?.defaults?.length === 3 &&
-      status.data.defaults.every((choice) => choice.kind && choice.provider === "codex" && choice.model && choice.effort),
+    "six slot choices with sources",
+    status.data?.defaults?.length === 6 &&
+      status.data.defaults.every((choice) => choice.kind && choice.provider && typeof choice.model === "string"),
   );
+  check("routing names codex everywhere by default", Object.values(status.data.routing).join(",") === "codex,codex,codex");
   check("visible models only", status.data?.models?.length === 3 && status.data.models.every((model) => model.id !== "gpt-internal"));
   check(
     "the text still names the defaults",
-    status.text.includes("Defaults, changeable in the session panel") && status.text.includes("Planning: provider codex"),
+    status.text.includes("Defaults, changeable in the session panel") &&
+      status.text.includes("Planning: Codex runs by default") &&
+      status.text.includes("Planning (Kimi): model"),
   );
 
   console.log("usage");
@@ -105,32 +108,59 @@ try {
 
   console.log("defaults");
   const defaultsListed = await call("codex_defaults");
-  check("all choices are reported with the models", defaultsListed.data?.defaults?.length === 3 && defaultsListed.data.models?.length === 3);
-  const bare = defaultsListed.data.defaults.find((choice) => choice.kind === "plan");
-  check("without a saved choice the codex config provides it", bare.model === "gpt-6.2-sol" && bare.modelSource === "Codex config" && bare.effortSource === "Codex config");
-  const refusedModel = await call("codex_defaults", { kind: "plan", model: "gpt-nope" });
+  check("all slots are reported with the models", defaultsListed.data?.defaults?.length === 6 && defaultsListed.data.models?.length === 3);
+  const codexRow = (kind, source = defaultsListed) => source.data.defaults.find((choice) => choice.kind === kind && choice.provider === "codex");
+  const kimiRow = (kind, source = defaultsListed) => source.data.defaults.find((choice) => choice.kind === kind && choice.provider === "kimi");
+  check(
+    "without a saved choice the configs provide both slots",
+    codexRow("plan").model === "gpt-6.2-sol" && codexRow("plan").modelSource === "Codex config" &&
+      kimiRow("plan").model === "kimi-code/kimi-for-coding" && kimiRow("plan").modelSource === "Kimi config",
+  );
+  const refusedModel = await call("codex_defaults", { kind: "plan", provider: "codex", model: "gpt-nope" });
   check("an unknown model is refused with the account's list", refusedModel.isError && refusedModel.text.includes("gpt-6-luna"));
-  const refusedEffort = await call("codex_defaults", { kind: "plan", model: "gpt-6-luna", effort: "xhigh" });
+  const refusedEffort = await call("codex_defaults", { kind: "plan", provider: "codex", model: "gpt-6-luna", effort: "xhigh" });
   check("an effort the model does not support is refused", refusedEffort.isError && refusedEffort.text.includes("low, medium, high"));
-  const saved = await call("codex_defaults", { kind: "plan", model: "gpt-6-luna", effort: "low" });
-  check("a saved choice is echoed with the panel as its source", !saved.isError && saved.data.defaults[0].model === "gpt-6-luna" && saved.data.defaults[0].modelSource === "bridge panel");
+  const saved = await call("codex_defaults", { kind: "plan", provider: "codex", model: "gpt-6-luna", effort: "low" });
+  check(
+    "a saved choice is echoed with the panel as its source",
+    !saved.isError && saved.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex").model === "gpt-6-luna" &&
+      saved.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex").modelSource === "bridge panel",
+  );
   const seen = await call("codex_status");
-  const savedChoice = seen.data.defaults.find((choice) => choice.kind === "plan");
-  check("status shows the saved choice and leaves other kinds alone", savedChoice.model === "gpt-6-luna" && savedChoice.modelSource === "bridge panel" && seen.data.defaults.find((choice) => choice.kind === "review").modelSource === "Codex config");
-  check("the choice lives in the settings file of the bridge home", JSON.parse(readFileSync(path.join(scratch, "bridge-home", "settings.json"), "utf8")).plan.model === "gpt-6-luna");
-  const pinned = await call("codex_defaults", { kind: "plan", model: null, effort: null });
-  check("nulls pin the choice to codex itself", pinned.data.defaults[0].model === null && pinned.data.defaults[0].effort === null && pinned.data.defaults[0].modelSource === "bridge panel");
-  const dropped = await call("codex_defaults", { kind: "plan", reset: true });
-  const back = dropped.data.defaults[0];
-  check("a reset returns the kind to the codex config", !dropped.isError && back.model === "gpt-6.2-sol" && back.modelSource === "Codex config" && back.effortSource === "Codex config");
+  const savedChoice = seen.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
+  check(
+    "status shows the saved choice and leaves the other slots alone",
+    savedChoice.model === "gpt-6-luna" && savedChoice.modelSource === "bridge panel" &&
+      seen.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "kimi").modelSource === "Kimi config" &&
+      seen.data.defaults.find((choice) => choice.kind === "review" && choice.provider === "codex").modelSource === "Codex config",
+  );
+  check(
+    "the choice lives in the settings file of the bridge home",
+    JSON.parse(readFileSync(path.join(scratch, "bridge-home", "settings.json"), "utf8")).plan.codex.model === "gpt-6-luna",
+  );
+  const pinned = await call("codex_defaults", { kind: "plan", provider: "codex", model: null, effort: null });
+  check(
+    "nulls pin the choice to codex itself",
+    pinned.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex").model === null &&
+      pinned.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex").modelSource === "bridge panel",
+  );
+  const dropped = await call("codex_defaults", { kind: "plan", provider: "codex", reset: true });
+  const back = dropped.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
+  check("a reset returns the slot to the codex config", !dropped.isError && back.model === "gpt-6.2-sol" && back.modelSource === "Codex config");
+  const routed = await call("codex_defaults", { kind: "review", default_provider: "kimi" });
+  check("the routing provider is saved and reported", !routed.isError && routed.data.routing.review === "kimi" && routed.text.includes("Review: Kimi runs by default"));
+  const backToCodex = await call("codex_defaults", { kind: "review", default_provider: "codex" });
+  check("the routing provider comes back", backToCodex.data.routing.review === "codex");
 
   console.log("defaults beat the plugin settings");
   second = await connect({ env: standInEnvironment(path.join(scratch, "prio"), { AGENT_BRIDGE_PLAN_MODEL: "gpt-6.3-astra", AGENT_BRIDGE_PLAN_EFFORT: "high" }) });
   const fallback = await second.call("codex_defaults");
-  check("the plugin settings are the fallback", fallback.data.defaults[0].model === "gpt-6.3-astra" && fallback.data.defaults[0].modelSource === "plugin settings" && fallback.data.defaults[0].effortSource === "plugin settings");
-  await second.call("codex_defaults", { kind: "plan", model: "gpt-6.2-sol" });
+  const fallbackRow = fallback.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
+  check("the plugin settings are the fallback", fallbackRow.model === "gpt-6.3-astra" && fallbackRow.modelSource === "plugin settings" && fallbackRow.effortSource === "plugin settings");
+  await second.call("codex_defaults", { kind: "plan", provider: "codex", model: "gpt-6.2-sol" });
   const beaten = await second.call("codex_defaults");
-  check("a saved choice beats the plugin settings", beaten.data.defaults[0].model === "gpt-6.2-sol" && beaten.data.defaults[0].modelSource === "bridge panel" && beaten.data.defaults[0].effortSource === "plugin settings");
+  const beatenRow = beaten.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
+  check("a saved choice beats the plugin settings", beatenRow.model === "gpt-6.2-sol" && beatenRow.modelSource === "bridge panel" && beatenRow.effortSource === "plugin settings");
   const secondWork = mkdtempSync(path.join(scratch, "prio-work-"));
   const proving = await second.call("codex_plan", { objective: "проверка выбора по умолчанию", cwd: secondWork, wait_ms: 0 });
   let provingJob;
@@ -140,11 +170,13 @@ try {
     if (provingJob.status !== "queued" && provingJob.status !== "running") break;
   }
   check("a job runs with the saved model without naming it", provingJob?.status === "completed" && provingJob.model === "gpt-6.2-sol", JSON.stringify(provingJob?.model));
-  const restored = await second.call("codex_defaults", { kind: "plan", reset: true });
-  check("the reset hands the kind back to the plugin settings", restored.data.defaults[0].model === "gpt-6.3-astra" && restored.data.defaults[0].modelSource === "plugin settings");
+  const restored = await second.call("codex_defaults", { kind: "plan", provider: "codex", reset: true });
+  const restoredRow = restored.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
+  check("the reset hands the slot back to the plugin settings", restoredRow.model === "gpt-6.3-astra" && restoredRow.modelSource === "plugin settings");
   // Nothing is saved for the model any more, so an effort is checked against the plugin setting's model, not the codex config's.
-  const savedEffort = await second.call("codex_defaults", { kind: "plan", effort: "ultra" });
-  check("an effort is checked against the model the job would run with", !savedEffort.isError && savedEffort.data.defaults[0].effort === "ultra", savedEffort.text);
+  const savedEffort = await second.call("codex_defaults", { kind: "plan", provider: "codex", effort: "ultra" });
+  const savedEffortRow = savedEffort.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
+  check("an effort is checked against the model the job would run with", !savedEffort.isError && savedEffortRow.effort === "ultra", savedEffort.text);
 
   console.log("jobs");
   const work = mkdtempSync(path.join(scratch, "work-"));
@@ -231,17 +263,25 @@ try {
     kimiAuth.isError && kimiAuth.data?.job?.status === "failed" && kimiAuth.data.job.error?.includes("Not logged in"),
     kimiAuth.text,
   );
-  // A default model of the other provider is dropped with a note; an explicit one stays a refusal.
-  const foreignSaved = await call("codex_defaults", { kind: "review", model: "gpt-6.2-sol" });
-  const foreignIgnored = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
+  // A flat choice written before the slots existed migrates to the codex slot; the kimi slot stays empty and
+  // Kimi picks its own model. A foreign model named explicitly is still a refusal.
+  writeFileSync(path.join(scratch, "bridge-home", "settings.json"), JSON.stringify({ review: { model: "gpt-6.2-sol", effort: "high" } }));
+  const migrated = await call("codex_defaults");
+  const migratedCodex = migrated.data.defaults.find((choice) => choice.kind === "review" && choice.provider === "codex");
+  const migratedKimi = migrated.data.defaults.find((choice) => choice.kind === "review" && choice.provider === "kimi");
   check(
-    "a foreign default model is ignored with a note",
-    foreignSaved.data.defaults[0].modelSource === "bridge panel" &&
-      foreignIgnored.data?.job?.status === "completed" &&
-      (foreignIgnored.data.job.notes ?? []).join(" ").includes("is ignored for Kimi"),
-    JSON.stringify({ error: foreignIgnored.data?.job?.error, notes: foreignIgnored.data?.job?.notes }),
+    "an old flat choice migrates to the codex slot",
+    migratedCodex.model === "gpt-6.2-sol" && migratedCodex.modelSource === "bridge panel" &&
+      migratedKimi.model === "kimi-code/kimi-for-coding" && migratedKimi.modelSource === "Kimi config",
+    JSON.stringify({ codex: migratedCodex, kimi: migratedKimi }),
   );
-  await call("codex_defaults", { kind: "review", reset: true });
+  const migratedReview = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
+  check(
+    "the migrated codex slot does not reach the kimi job",
+    migratedReview.data?.job?.status === "completed" && (migratedReview.data.job.notes ?? []).length === 0,
+    JSON.stringify({ error: migratedReview.data?.job?.error, notes: migratedReview.data?.job?.notes }),
+  );
+  await call("codex_defaults", { kind: "review", provider: "codex", reset: true });
   const foreignNamed = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], model: "gpt-6.2-sol", wait_ms: 0 });
   check("a foreign model named explicitly is refused", foreignNamed.isError && foreignNamed.text.includes('provider "codex"'));
   const kimiResumed = await call("kimi_plan", { objective: "Уточни план Kimi", cwd: work, thread_id: kimiPlan.data.job.threadId, wait_ms: 30000 });
@@ -262,14 +302,158 @@ try {
   const platformOnly = await call("kimi_plan", { objective: "не туда", cwd: work, model: "kimi-k2-thinking", wait_ms: 0 });
   check("a platform-only kimi model is refused with the list", platformOnly.isError && platformOnly.text.includes("kimi-code/k3.1-pro"));
 
-  const pinnedKimi = await call("codex_defaults", { kind: "plan", provider: "kimi" });
-  check("a provider can be saved per kind", !pinnedKimi.isError && pinnedKimi.data.defaults[0].provider === "kimi" && pinnedKimi.data.defaults[0].providerSource === "bridge panel", pinnedKimi.text);
+  const pinnedKimi = await call("codex_defaults", { kind: "plan", default_provider: "kimi" });
+  check("the routing provider is saved per kind", !pinnedKimi.isError && pinnedKimi.data.routing.plan === "kimi", pinnedKimi.text);
   const clash = await call("codex_defaults", { kind: "review", provider: "kimi", model: "gpt-6.2-sol" });
-  check("a saved model must fit the provider", clash.isError && clash.text.includes("is not available to Kimi"), clash.text);
-  const routed = await call("codex_plan", { objective: "маршрут по умолчанию", cwd: work, wait_ms: 30000 });
-  check("codex_plan follows the saved provider", routed.data?.job?.status === "completed" && routed.data.job.provider === "kimi", JSON.stringify(routed.data?.job?.provider));
-  const restoredProvider = await call("codex_defaults", { kind: "plan", reset: true });
-  check("a reset hands the kind back to codex", restoredProvider.data.defaults[0].provider === "codex" && restoredProvider.data.defaults[0].providerSource === null);
+  check("a saved model must fit its slot's provider", clash.isError && clash.text.includes("is not available to Kimi"), clash.text);
+  const routedJob = await call("codex_plan", { objective: "маршрут по умолчанию", cwd: work, wait_ms: 30000 });
+  check("codex_plan follows the routing provider", routedJob.data?.job?.status === "completed" && routedJob.data.job.provider === "kimi", JSON.stringify(routedJob.data?.job?.provider));
+  const restoredProvider = await call("codex_defaults", { kind: "plan", default_provider: "codex" });
+  check("the routing provider comes back to codex", restoredProvider.data.routing.plan === "codex");
+
+  console.log("kimi usage");
+  // The /usages endpoint of the Kimi API, stood in by a local server; the credentials live in the stand's
+  // KIMI_CODE_HOME. The access token lives fifteen minutes, so an expired one is renewed through `kimi login`
+  // of the fake CLI, which stores a fresh token where the bridge reads it.
+  const usageStub = http.createServer((request, response) => {
+    const token = (request.headers.authorization ?? "").replace("Bearer ", "");
+    response.writeHead(token === "refused-token" ? 401 : token === "broken-token" ? 500 : 200, { "content-type": "application/json" });
+    response.end(
+      token === "refused-token"
+        ? JSON.stringify({ error: "authorization failed" })
+        : JSON.stringify({
+            usages: {
+              limit_5h: { used_ratio: 0.42, reset_time: new Date(Date.now() + 3 * 3600_000).toISOString() },
+              limit_7d: { used_ratio: 0.07, reset_time: new Date(Date.now() + 5 * 86400_000).toISOString() },
+              limit_month_total: { used_ratio: 0.2 },
+              limit_month_code: { used_ratio: 0.11 },
+            },
+            boosterWallet: { balance: { type: "BOOSTER", amount: 2_500_000_000, amountLeft: 1_200_000_000 }, monthlyChargeLimit: { priceInCents: 1000, currency: "USD" } },
+          }),
+    );
+  });
+  await new Promise((resolve) => usageStub.listen(0, "127.0.0.1", resolve));
+  const usageScratch = path.join(scratch, "usage");
+  const credentialFile = path.join(usageScratch, "kimi-home", "credentials", "kimi-code.json");
+  const loginLog = path.join(usageScratch, "kimi-sessions", "logins.log");
+  mkdirSync(path.dirname(credentialFile), { recursive: true });
+  const usageServer = (settings = {}) =>
+    connect({
+      env: {
+        ...standInEnvironment(usageScratch, settings),
+        KIMI_CODE_BASE_URL: `http://127.0.0.1:${usageStub.address().port}/coding/v1`,
+        FAKE_KIMI_CREDENTIAL: credentialFile,
+      },
+    });
+  const hour = 3600_000;
+  const credential = (token, expiresAt, refreshToken = "r") =>
+    writeFileSync(
+      credentialFile,
+      JSON.stringify({ access_token: token, refresh_token: refreshToken, expires_at: Math.round(expiresAt / 1000), token_type: "Bearer", scope: "kimi-code" }),
+    );
+  // How many times the bridge has asked the CLI to renew the login so far.
+  const logins = () => (existsSync(loginLog) ? readFileSync(loginLog, "utf8").split(/\r?\n/).filter(Boolean).length : 0);
+  const usageClient = await usageServer();
+  try {
+    credential("fresh-token", Date.now() + hour);
+    const fresh = await usageClient.call("codex_usage");
+    check(
+      "the kimi usage carries all four windows",
+      fresh.data?.kimi?.available === true &&
+        JSON.stringify(fresh.data.kimi.windows.map((window) => window.id)) === '["fiveHour","weekly","monthTotal","monthCode"]' &&
+        fresh.data.kimi.windows[0].usedPercent === 42,
+      JSON.stringify(fresh.data?.kimi),
+    );
+    check("the kimi usage names the wallet", fresh.data.kimi.extraUsage?.amountLeft === 1_200_000_000, JSON.stringify(fresh.data.kimi.extraUsage));
+    check("the kimi usage is in the text", fresh.text.includes("Kimi Code plan:") && fresh.text.includes("5-hour window: 42% used"), fresh.text.slice(-300));
+    check("a fresh kimi token is used as it is", logins() === 0, String(logins()));
+
+    credential("stale-token", Date.now() - hour);
+    const stale = await usageClient.call("codex_usage");
+    check(
+      "an expired kimi token is renewed through kimi login",
+      stale.data?.kimi?.available === true && logins() === 1 && JSON.parse(readFileSync(credentialFile, "utf8")).access_token === "renewed-token",
+      JSON.stringify(stale.data?.kimi),
+    );
+
+    credential("refused-token", Date.now() + hour);
+    const refusedOnce = await usageClient.call("codex_usage");
+    check(
+      "a kimi token refused before its expiry is renewed once",
+      refusedOnce.data?.kimi?.available === true && logins() === 2,
+      JSON.stringify(refusedOnce.data?.kimi),
+    );
+
+    credential("refused-token", Date.now() + hour, "");
+    const refused = await usageClient.call("codex_usage");
+    check(
+      "a refused kimi token with no refresh token is named",
+      refused.data?.kimi?.available === false && refused.data.kimi.reason === "rejected" && refused.data.kimi.error.includes("refused") && logins() === 2,
+      JSON.stringify(refused.data?.kimi),
+    );
+
+    writeFileSync(credentialFile, "{}");
+    const empty = await usageClient.call("codex_usage");
+    check(
+      "no stored login is explained, without a login attempt",
+      empty.data?.kimi?.available === false && empty.data.kimi.reason === "no-login" && empty.data.kimi.error.includes("kimi login") && logins() === 2,
+      JSON.stringify(empty.data?.kimi),
+    );
+
+    // What the CLI leaves when it revokes a login: both tokens empty. A login attempt here would open a browser.
+    writeFileSync(credentialFile, JSON.stringify({ access_token: "", refresh_token: "", expires_at: 0 }));
+    const revoked = await usageClient.call("codex_usage");
+    check(
+      "a revoked kimi login never starts the browser flow",
+      revoked.data?.kimi?.available === false && revoked.data.kimi.reason === "no-login" && logins() === 2,
+      JSON.stringify(revoked.data?.kimi),
+    );
+
+    credential("expired-token", Date.now() - hour, "");
+    const unrenewable = await usageClient.call("codex_usage");
+    check(
+      "an expired kimi token with no refresh token is named",
+      unrenewable.data?.kimi?.available === false &&
+        unrenewable.data.kimi.reason === "no-login" &&
+        unrenewable.data.kimi.error.includes("cannot be renewed") &&
+        logins() === 2,
+      JSON.stringify(unrenewable.data?.kimi),
+    );
+
+    credential("broken-token", Date.now() + hour);
+    const broken = await usageClient.call("codex_usage");
+    check(
+      "a failing usage endpoint is named with its status",
+      broken.data?.kimi?.available === false && broken.data.kimi.reason === "http" && broken.data.kimi.status === 500,
+      JSON.stringify(broken.data?.kimi),
+    );
+
+    // The renewals that do not succeed: the CLI refuses, or falls into the device-code flow and is stopped.
+    for (const [mode, reason, expected] of [
+      ["fail", "failed", "Token refresh unauthorized"],
+      ["device", "browser", "login page"],
+    ]) {
+      credential("stale-token", Date.now() - hour);
+      const client = await usageServer({ FAKE_KIMI_LOGIN: mode });
+      const started = Date.now();
+      let answer;
+      try {
+        answer = await client.call("codex_usage");
+      } finally {
+        client.close();
+        await client.exited;
+      }
+      check(
+        `a kimi login that ends in ${mode} is named`,
+        answer.data?.kimi?.available === false && answer.data.kimi.reason === reason && answer.data.kimi.error.includes(expected) && Date.now() - started < 15_000,
+        `${Date.now() - started} ms: ${JSON.stringify(answer.data?.kimi)}`,
+      );
+    }
+  } finally {
+    usageClient.close();
+    await usageClient.exited;
+    usageStub.close();
+  }
 
   console.log("two agents in parallel");
   const duo = await connect({ env: { ...standInEnvironment(path.join(scratch, "duo")), AGENT_BRIDGE_MAX_CONCURRENT: "2" } });

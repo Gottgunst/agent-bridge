@@ -193,6 +193,16 @@
   }
   .btn-mini:hover { color: var(--ink); }
   .btn-mini:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; border-radius: var(--radius-sm); }
+  .kind-block { padding: 6px 0; }
+  .kind-block + .kind-block { border-top: 1px solid var(--line); }
+  .kind-head { display: flex; align-items: baseline; gap: 8px; padding-bottom: 2px; }
+  .kind-head .choice-kind { font-weight: 600; }
+  .kind-route { display: inline-flex; align-items: baseline; gap: 2px; }
+  .btn-mini.route { text-decoration: none; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 1px 8px; }
+  .btn-mini.route-active { color: var(--ink); border-color: var(--ink-3); font-weight: 600; }
+  .cmd-chip { cursor: pointer; }
+  .cmd-chip:hover { color: var(--ink); }
+  .cmd-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; border-radius: var(--radius-sm); }
   .chip {
     padding: 0 6px;
     border-radius: 999px;
@@ -304,6 +314,10 @@
   // How often the panel reads the bridge. Reading costs no model quota.
   const INTERVALS = { jobs: 15000, jobsActive: 2000, usage: 60000, status: 300000 };
   const COMMANDS = ["/codex-plan", "/codex-review", "/codex-run", "/kimi-plan", "/kimi-review", "/kimi-run"];
+  const KIND_LIST = ["plan", "review", "run"];
+  const PROVIDER_LIST = ["codex", "kimi"];
+  const PROVIDER_LABELS = { codex: "Codex", kimi: "Kimi" };
+  const USAGE_WINDOW_LABELS = { fiveHour: "fiveHour", weekly: "weekly", monthTotal: "monthTotal", monthCode: "monthCode" };
 
   const I18N = {
     ru: {
@@ -315,7 +329,17 @@
       refresh: "Обновить",
       notFound: "Codex CLI не найден",
       notLoggedIn: "вход не выполнен — выполните codex login в терминале",
-      kimiFound: "вход не виден в headless — при неудаче Kimi сообщит сама; войти: kimi login",
+      kimiFound: "вход выполнен",
+      kimiNotLoggedIn: "вход не выполнен — kimi login",
+      "kimiReason_no-login": "вход не выполнен — выполните kimi login в терминале",
+      kimiReason_rejected: "Kimi отклонила сохранённый вход — выполните kimi login",
+      kimiReason_browser: "сохранённый вход отозван: CLI открыл страницу входа в браузере — завершите вход в ней или выполните kimi login",
+      kimiReason_timeout: "Kimi не ответила за отведённое время",
+      kimiReason_unreachable: "запрос квоты не дошёл до Kimi ({message})",
+      kimiReason_http: "Kimi ответила HTTP {status} на запрос квоты",
+      "kimiReason_not-json": "Kimi ответила на запрос квоты не JSON",
+      "kimiReason_no-plan": "у этого входа нет плана Kimi Code",
+      "kimiReason_login-failed": "не удалось обновить вход Kimi ({message})",
       kimiMissing: "Kimi Code CLI не найден — npm install -g @moonshot-ai/kimi-code, затем kimi login",
       quotaTitle: "Квота плана",
       fiveHour: "5 часов",
@@ -341,6 +365,12 @@
       review: "Ревью",
       run: "Исполнение",
       provider: "провайдер",
+      runsByDefault: "по умолчанию:",
+      routeTitle: "Назначить {provider} исполнителем этого вида работ",
+      monthTotal: "Месяц (всего)",
+      monthCode: "Месяц (кодинг)",
+      extraUsage: "Дополнительный объём: {amount}",
+      kimiQuotaHint: "данные Kimi Code API",
       model: "модель",
       effort: "усилие",
       and: "и",
@@ -373,6 +403,7 @@
       hide: "Свернуть",
       copy: "Копировать",
       copied: "Скопировано",
+      copyCommand: "Щёлкните — команда скопируется в буфер",
       copyFailed: "Не удалось скопировать: выделите текст вручную.",
       commandForms: ["команда", "команды", "команд"],
       branch: "ветка {branch}",
@@ -398,7 +429,17 @@
       refresh: "Refresh",
       notFound: "Codex CLI was not found",
       notLoggedIn: "not logged in: run codex login in a terminal",
-      kimiFound: "login is not visible headless — a failed job will tell; run kimi login once",
+      kimiFound: "logged in",
+      kimiNotLoggedIn: "not logged in — run kimi login",
+      "kimiReason_no-login": "not logged in — run kimi login in a terminal",
+      kimiReason_rejected: "Kimi refused the stored login — run kimi login",
+      kimiReason_browser: "the stored login was revoked: the CLI opened the login page in the browser — finish it there or run kimi login",
+      kimiReason_timeout: "Kimi did not answer in time",
+      kimiReason_unreachable: "the usage request did not reach Kimi ({message})",
+      kimiReason_http: "Kimi answered HTTP {status} to the usage request",
+      "kimiReason_not-json": "Kimi answered the usage request with something that is not JSON",
+      "kimiReason_no-plan": "this login has no Kimi Code plan",
+      "kimiReason_login-failed": "the Kimi login could not be renewed ({message})",
       kimiMissing: "Kimi Code CLI was not found — npm install -g @moonshot-ai/kimi-code, then kimi login",
       quotaTitle: "Plan quota",
       fiveHour: "5 hours",
@@ -424,6 +465,12 @@
       review: "Review",
       run: "Execution",
       provider: "provider",
+      runsByDefault: "runs by default:",
+      routeTitle: "Make {provider} the default runner of this kind",
+      monthTotal: "Month (total)",
+      monthCode: "Month (coding)",
+      extraUsage: "Extra usage left: {amount}",
+      kimiQuotaHint: "from the Kimi Code API",
       model: "model",
       effort: "effort",
       and: "and",
@@ -456,6 +503,7 @@
       hide: "Hide",
       copy: "Copy",
       copied: "Copied",
+      copyCommand: "Click to copy the command to the clipboard",
       copyFailed: "Could not copy: select the text by hand.",
       commandForms: ["command", "commands"],
       branch: "branch {branch}",
@@ -746,7 +794,7 @@
         : "<div><strong>" + esc(t("notFound")) + '</strong><div class="muted small">' + esc(status.message) + "</div></div>";
       const kimi = status.providers?.kimi;
       const kimiVersion = kimi?.version ? '<span class="mono">' + esc(kimi.version) + "</span>" : "";
-      const kimiHint = kimi?.found ? (kimi.error || t("kimiFound")) : t("kimiMissing");
+      const kimiHint = kimi?.found ? (kimi.error || (kimi.loggedIn === false ? t("kimiNotLoggedIn") : t("kimiFound"))) : t("kimiMissing");
       const kimiLine = '<div class="strip-text"><strong>Kimi CLI</strong>' + kimiVersion +
         '<span class="faint">·</span><span class="muted">' + esc(kimiHint) + "</span></div>";
       $("status").innerHTML = strip(
@@ -776,6 +824,7 @@
       return;
     }
     const providers = state.status?.providers ?? {};
+    const routing = state.status?.routing ?? {};
     const options = (items, current) =>
       items
         .map(
@@ -784,54 +833,66 @@
             (item.title ? ' title="' + esc(item.title) + '"' : "") + ">" + esc(item.label) + "</option>",
         )
         .join("");
-    const rows = choices.map((choice) => {
-      const provider = choice.provider ?? "codex";
-      const models = providers[provider]?.models ?? (provider === "codex" ? state.status?.models ?? [] : []);
-      const entry = models.find((model) => model.id === choice.model) ?? null;
-      const efforts = entry ? entry.efforts : [];
-      const effortItems = efforts.map((effort) => ({ value: effort, label: effort }));
-      // A value the list does not know stays visible, so that nothing is dropped silently.
-      if (choice.effort && !efforts.includes(choice.effort)) effortItems.push({ value: choice.effort, label: choice.effort });
-      const modelItems = models.map((model) => ({ value: model.id, label: model.id, title: model.description }));
-      if (choice.model && !models.some((model) => model.id === choice.model)) {
-        modelItems.push({ value: choice.model, label: choice.model });
-      }
-      const providerItems = ["codex", "kimi"].map((name) => ({ value: name, label: name }));
-      let source = choice.providerSource
-        ? t("provider") + " — " + choiceOrigin(choice.providerSource)
-        : t("chosenByCodex");
-      if (choice.modelSource && choice.effortSource === choice.modelSource) {
-        source += "; " + t("model") + " " + t("and") + " " + t("effort") + " — " + choiceOrigin(choice.modelSource);
-      } else if (choice.modelSource || choice.effortSource) {
-        const parts = [];
-        if (choice.modelSource) parts.push(t("model") + " — " + choiceOrigin(choice.modelSource));
-        if (choice.effortSource) parts.push(t("effort") + " — " + choiceOrigin(choice.effortSource));
-        source += "; " + parts.join("; ");
-      }
-      const overridden =
-        choice.providerSource === "bridge panel" || choice.modelSource === "bridge panel" || choice.effortSource === "bridge panel";
+    // One block per kind: the header carries the routing toggle, then a row per provider with its own
+    // model and effort — both assignments stay visible at once, no switching needed.
+    const blocks = KIND_LIST.map((kind) => {
+      const slotRows = PROVIDER_LIST.map((provider) => {
+        const choice = choices.find((item) => item.kind === kind && (item.provider ?? "codex") === provider);
+        if (!choice) return "";
+        const models = providers[provider]?.models ?? (provider === "codex" ? state.status?.models ?? [] : []);
+        const entry = models.find((model) => model.id === choice.model) ?? null;
+        const efforts = entry ? entry.efforts : [];
+        const effortItems = efforts.map((effort) => ({ value: effort, label: effort }));
+        // A value the list does not know stays visible, so that nothing is dropped silently.
+        if (choice.effort && !efforts.includes(choice.effort)) effortItems.push({ value: choice.effort, label: choice.effort });
+        const modelItems = models.map((model) => ({ value: model.id, label: model.id, title: model.description }));
+        if (choice.model && !models.some((model) => model.id === choice.model)) {
+          modelItems.push({ value: choice.model, label: choice.model });
+        }
+        let source = t("chosenByCodex");
+        if (choice.modelSource && choice.effortSource === choice.modelSource) {
+          source = t("model") + " " + t("and") + " " + t("effort") + " — " + choiceOrigin(choice.modelSource);
+        } else if (choice.modelSource || choice.effortSource) {
+          const parts = [];
+          if (choice.modelSource) parts.push(t("model") + " — " + choiceOrigin(choice.modelSource));
+          if (choice.effortSource) parts.push(t("effort") + " — " + choiceOrigin(choice.effortSource));
+          source = parts.join("; ");
+        }
+        const overridden = choice.modelSource === "bridge panel" || choice.effortSource === "bridge panel";
+        return (
+          '<div class="choice" data-kind="' + kind + '" data-provider="' + provider + '">' +
+          '<span class="choice-kind">' + esc(PROVIDER_LABELS[provider]) + "</span>" +
+          '<span class="choice-value">' +
+          '<select class="select" data-kind="' + kind + '" data-provider="' + provider + '" data-field="model" aria-label="' +
+            esc(PROVIDER_LABELS[provider] + ": " + t(choice.kind) + ": " + t("model")) + '">' +
+          '<option value=""' + (choice.model ? "" : " selected") + ">" + esc(t("modelDefault")) + "</option>" +
+          options(modelItems, choice.model ?? "") + "</select>" +
+          '<select class="select" data-kind="' + kind + '" data-provider="' + provider + '" data-field="effort" aria-label="' +
+            esc(PROVIDER_LABELS[provider] + ": " + t(choice.kind) + ": " + t("effort")) + '">' +
+          '<option value=""' + (choice.effort ? "" : " selected") + ">" + esc(t("effortDefault")) + "</option>" +
+          options(effortItems, choice.effort ?? "") + "</select>" +
+          (overridden
+            ? '<button class="btn-mini" type="button" data-act="reset" data-kind="' + kind + '" data-provider="' + provider +
+              '" title="' + esc(t("resetTitle")) + '">' + esc(t("resetLabel")) + "</button>"
+            : "") +
+          "</span>" +
+          '<span class="choice-source">' + esc(source) + "</span>" +
+          choice.warnings.map((warning) => '<span class="choice-warn">⚠ ' + esc(warning) + "</span>").join("") +
+          "</div>"
+        );
+      });
+      const active = routing[kind] ?? "codex";
+      const toggle = PROVIDER_LIST.map(
+        (provider) =>
+          '<button class="btn-mini route' + (provider === active ? " route-active" : "") + '" type="button" data-act="route" data-kind="' +
+          kind + '" data-provider="' + provider + '" title="' + esc(t("routeTitle", { provider: PROVIDER_LABELS[provider] })) + '">' +
+          esc(PROVIDER_LABELS[provider]) + "</button>",
+      ).join("");
       return (
-        '<div class="choice" data-kind="' + choice.kind + '">' +
-        '<span class="choice-kind">' + esc(t(choice.kind)) + "</span>" +
-        '<span class="choice-value">' +
-        '<select class="select" data-kind="' + choice.kind + '" data-field="provider" aria-label="' +
-          esc(t(choice.kind) + ": " + t("provider")) + '">' +
-        options(providerItems, provider) + "</select>" +
-        '<select class="select" data-kind="' + choice.kind + '" data-field="model" aria-label="' +
-          esc(t(choice.kind) + ": " + t("model")) + '">' +
-        '<option value=""' + (choice.model ? "" : " selected") + ">" + esc(t("modelDefault")) + "</option>" +
-        options(modelItems, choice.model ?? "") + "</select>" +
-        '<select class="select" data-kind="' + choice.kind + '" data-field="effort" aria-label="' +
-          esc(t(choice.kind) + ": " + t("effort")) + '">' +
-        '<option value=""' + (choice.effort ? "" : " selected") + ">" + esc(t("effortDefault")) + "</option>" +
-        options(effortItems, choice.effort ?? "") + "</select>" +
-        (overridden
-          ? '<button class="btn-mini" type="button" data-act="reset" data-kind="' + choice.kind + '" title="' +
-            esc(t("resetTitle")) + '">' + esc(t("resetLabel")) + "</button>"
-          : "") +
-        "</span>" +
-        '<span class="choice-source">' + esc(source) + "</span>" +
-        choice.warnings.map((warning) => '<span class="choice-warn">⚠ ' + esc(warning) + "</span>").join("") +
+        '<div class="kind-block" data-kind="' + kind + '">' +
+        '<div class="kind-head"><span class="choice-kind">' + esc(t(kind)) + "</span>" +
+        '<span class="kind-route"><span class="muted small">' + esc(t("runsByDefault")) + "</span>" + toggle + "</span></div>" +
+        slotRows.join("") +
         "</div>"
       );
     });
@@ -840,32 +901,37 @@
       (!(providers.codex?.models ?? state.status?.models ?? []).length && state.status?.catalogError
         ? '<p class="error-line">' + esc(t("catalogDown", { message: state.status.catalogError })) + "</p>"
         : "") +
-      rows.join("") +
+      blocks.join("") +
       '<p class="faint small" style="margin:8px 0 0">' + esc(t("settingsHint")) + "</p>";
   }
 
-  // Saves one field of one kind, or undoes the row's saved choice; the answer carries the choice as it is now.
-  async function saveDefault(kind, field, value) {
-    state.saving.add(kind);
+  // Saves one slot field, the routing provider of a kind, or undoes a saved choice; the answer carries the
+  // choices as they are now.
+  async function saveDefault(kind, provider, field, value) {
+    const key = provider ? kind + ":" + provider : kind;
+    state.saving.add(key);
     state.errors.defaults = null;
-    // The row waits disabled, without a re-render that would drop what the user has just chosen.
-    for (const select of $("defaults").querySelectorAll("select")) {
-      if (select.dataset.kind === kind) select.disabled = true;
+    // The block waits disabled, without a re-render that would drop what the user has just chosen.
+    for (const control of $("defaults").querySelectorAll("select, button")) {
+      if (control.dataset.kind === kind) control.disabled = true;
     }
     try {
-      const data = await read(
-        "codex_defaults",
-        field === "reset" ? { kind, reset: true } : { kind, [field]: value === "" ? null : value },
-      );
-      const choice = data.defaults?.find((item) => item.kind === kind);
-      if (choice && state.status?.defaults) {
-        state.status.defaults = state.status.defaults.map((item) => (item.kind === choice.kind ? choice : item));
+      const request =
+        field === "reset"
+          ? { kind, provider, reset: true }
+          : field === "route"
+            ? { kind, default_provider: value }
+            : { kind, provider, [field]: value === "" ? null : value };
+      const data = await read("codex_defaults", request);
+      if (data.defaults && state.status?.defaults) {
+        state.status.defaults = data.defaults;
+        state.status.routing = data.routing ?? state.status.routing;
       }
       defaultsVersion += 1;
     } catch (error) {
       state.errors.defaults = t("saveFailed", { message: error.message });
     } finally {
-      state.saving.delete(kind);
+      state.saving.delete(key);
       renderDefaults();
     }
   }
@@ -876,8 +942,10 @@
     $("quota-plan").textContent = plan && plan.type !== "unknown" ? plan.type : "";
     if (!plan) {
       const message = usage?.error ?? state.errors.usage;
+      // The Kimi reading does not depend on the ChatGPT one, so it shows whatever became of that.
       $("quota").innerHTML =
-        '<p class="muted" style="margin:0">' + esc(message ? t("quotaUnavailable", { message }) : t("loading")) + "</p>";
+        '<p class="muted" style="margin:0">' + esc(message ? t("quotaUnavailable", { message }) : t("loading")) + "</p>" +
+        kimiBlock(usage?.kimi);
       return;
     }
     const windows = plan.windows.map((window) => {
@@ -922,7 +990,60 @@
     }
     $("quota").innerHTML =
       windows.join("") + notes +
-      (facts.length ? '<div class="facts">' + facts.map((fact) => "<span>" + esc(fact) + "</span>").join("") + "</div>" : "");
+      (facts.length ? '<div class="facts">' + facts.map((fact) => "<span>" + esc(fact) + "</span>").join("") + "</div>" : "") +
+      kimiBlock(usage.kimi);
+  }
+
+  // The Kimi Code plan, under the ChatGPT one: the same bars for the rolling windows, the monthly caps and
+  // the extra-usage wallet as text. An unavailable reading says why instead of hiding.
+  function kimiBlock(kimi) {
+    if (!kimi) return "";
+    if (!kimi.available) {
+      // The known reasons are said in the panel's words; one it does not know shows the bridge's own text.
+      const key = `kimiReason_${kimi.reason}`;
+      const why = key in I18N[lang] || key in I18N.en ? t(key, { message: kimi.error, status: kimi.status }) : kimi.error;
+      return '<p class="quota-note">' + esc("Kimi: " + (why ?? t("unavailable"))) + "</p>";
+    }
+    const bars = kimi.windows
+      .filter((window) => window.id === "fiveHour" || window.id === "weekly")
+      .map((window) => {
+        const percent = window.usedPercent;
+        const known = typeof percent === "number";
+        const level = !known || percent >= 90 ? "high" : percent >= 70 ? "warn" : "";
+        return (
+          '<div class="window">' +
+          '<div class="window-head"><span>' + esc(t(USAGE_WINDOW_LABELS[window.id] ?? window.id)) +
+          ' <span class="faint small">Kimi</span></span><strong>' + (known ? formatNumber(percent) + "%" : "—") + "</strong></div>" +
+          '<div class="bar" data-level="' + level + '" role="progressbar" aria-label="' + esc(t(window.id)) +
+            '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (known ? percent : 0) +
+            '"><i style="width:' + (known ? Math.max(0, Math.min(100, percent)) : 0) + '%"></i></div>' +
+          '<div class="window-foot">' +
+          "<span>" + (known ? esc(t("free", { percent: 100 - percent })) : esc(t("unavailable"))) + "</span>" +
+          (window.resetsAt
+            ? '<span class="faint">' + esc(t("resetsAt", { time: dayClock(window.resetsAt) })) + "</span>"
+            : "") +
+          "</div></div>"
+        );
+      })
+      .join("");
+    const months = kimi.windows
+      .filter((window) => window.id !== "fiveHour" && window.id !== "weekly")
+      .map((window) =>
+        typeof window.usedPercent === "number"
+          ? "<span>" + esc(t(USAGE_WINDOW_LABELS[window.id] ?? window.id) + ": " + formatNumber(window.usedPercent) + "%") + "</span>"
+          : "",
+      )
+      .filter(Boolean);
+    const extra =
+      kimi.extraUsage && typeof kimi.extraUsage.amountLeft === "number"
+        ? "<span>" + esc(t("extraUsage", { amount: formatNumber(Math.round(kimi.extraUsage.amountLeft / 100)) })) + "</span>"
+        : "";
+    const facts = [...months, extra];
+    return (
+      bars +
+      (facts.length ? '<div class="facts">' + facts.map((fact) => "<span>" + fact + "</span>").join("") + "</div>" : "") +
+      '<p class="faint small" style="margin:4px 0 0">' + esc(t("kimiQuotaHint")) + "</p>"
+    );
   }
 
   // --- Jobs ---------------------------------------------------------------------------------------------------
@@ -1031,11 +1152,15 @@
       const message = document.createElement("p");
       message.className = "empty";
       if (!jobs) message.textContent = t("loading");
-      // The command names are the bridge's own, so they go in as markup rather than as text.
+      // The command names are the bridge's own, so they go in as markup rather than as text. A click copies
+      // the command to the clipboard, ready to paste into the session.
       else {
         message.innerHTML = esc(t("jobsEmpty", { commands: "{commands}" })).replace(
           "{commands}",
-          COMMANDS.map((name) => "<code>" + name + "</code>").join(", "),
+          COMMANDS.map((name) =>
+            '<code class="cmd-chip" role="button" tabindex="0" data-command="' + name + '" title="' +
+            esc(t("copyCommand")) + '">' + name + "</code>",
+          ).join(", "),
         );
       }
       list.replaceChildren(message);
@@ -1123,6 +1248,21 @@
     }
   }
 
+  // A command chip in the empty-list hint copies itself, so the user can paste it into the session.
+  async function copyCommand(node) {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(node.dataset.command);
+      const original = node.textContent;
+      node.textContent = t("copied");
+      setTimeout(() => {
+        node.textContent = original;
+      }, 1200);
+    } catch {
+      flash(node, t("copyFailed"));
+    }
+  }
+
   async function stopJob(job) {
     state.stopping.add(job.id);
     renderJobs();
@@ -1151,13 +1291,26 @@
     }
   });
 
+  const runCommandChip = (event) => {
+    const chip = event.target.closest(".cmd-chip");
+    if (chip) void copyCommand(chip);
+  };
+  $("jobs").addEventListener("click", runCommandChip);
+  $("jobs").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") runCommandChip(event);
+  });
+
   $("defaults").addEventListener("change", (event) => {
     const select = event.target.closest("select[data-field]");
-    if (select) void saveDefault(select.dataset.kind, select.dataset.field, select.value);
+    if (select) void saveDefault(select.dataset.kind, select.dataset.provider, select.dataset.field, select.value);
   });
   $("defaults").addEventListener("click", (event) => {
     const reset = event.target.closest('button[data-act="reset"]');
-    if (reset) void saveDefault(reset.dataset.kind, "reset");
+    if (reset) void saveDefault(reset.dataset.kind, reset.dataset.provider, "reset");
+    const route = event.target.closest('button[data-act="route"]');
+    if (route && !route.classList.contains("route-active")) {
+      void saveDefault(route.dataset.kind, null, "route", route.dataset.provider);
+    }
   });
 
   $("refresh").addEventListener("click", () => void refreshAll());

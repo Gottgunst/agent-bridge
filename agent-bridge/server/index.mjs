@@ -10,10 +10,12 @@ const INSTRUCTIONS =
   "Agent bridge: delegate planning (codex_plan) and code review (codex_review) read-only, " +
   "and execution (codex_run), a tool that writes: by default in a new git worktree on its own branch, " +
   "and in the project directory itself only when the user asked for that. " +
-  "Every tool runs Codex CLI by default; pass provider \"kimi\", or use the same-surface kimi_plan, kimi_review and " +
-  "kimi_run, to hand the work to the Kimi Code CLI instead — handy to run two agents in parallel (one review each). " +
+  "Each kind runs the provider it is routed to — Codex out of the box; codex_defaults and the panel change that per kind — " +
+  "and a call can name its own: provider \"kimi\" or \"codex\", or the same-surface kimi_plan, kimi_review and " +
+  "kimi_run, which hand the work to the Kimi Code CLI — handy to run two agents in parallel (one review each). " +
   "Kimi runs without the Codex OS sandbox, so its read-only jobs hold by instruction only. " +
-  "codex_status shows both CLIs and the models to choose from, codex_usage the remaining Codex plan quota; both cost no quota. " +
+  "codex_status shows both CLIs, the defaults and the models to choose from, codex_usage the remaining quota of both " +
+  "plans; both cost no quota. " +
   "The user can also watch quota, defaults and jobs in the Agent Bridge panel of the session. " +
   "The plugin also ships the subagents codex-reviewer, codex-planner, codex-runner and codex-fixer (review plus " +
   "fixes) and their kimi-planner, kimi-reviewer, kimi-runner and kimi-fixer twins, which call the CLI, wait and " +

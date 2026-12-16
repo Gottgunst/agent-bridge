@@ -1,7 +1,7 @@
 // A stand-in for the Kimi Code CLI that answers the bridge with plausible data and spends no Kimi quota.
 // The tests point AGENT_BRIDGE_KIMI at a launcher that runs node with this file, so a process started with
 // Kimi's arguments (--version, session list, prompt mode) behaves like Kimi Code CLI in stream-json mode.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const VERSION = "2.10.1-fake";
@@ -24,6 +24,33 @@ async function standIn(argv) {
 
   if (argv[0] === "--version" || argv[0] === "-V") {
     out(VERSION);
+    return;
+  }
+
+  // --- kimi login: with a stored refresh token the real CLI only renews the access token ------------------
+
+  if (argv[0] === "login") {
+    const home = process.env.FAKE_KIMI_HOME;
+    // Every call goes on record, so a test can tell a renewal from a reading that needed none.
+    if (home && existsSync(home)) appendFileSync(path.join(home, "logins.log"), `login ${process.env.FAKE_KIMI_LOGIN ?? "renew"}\n`);
+    const mode = process.env.FAKE_KIMI_LOGIN ?? "renew";
+    if (mode === "fail") {
+      err("Login failed: Token refresh unauthorized.");
+      process.exitCode = 1;
+      return;
+    }
+    if (mode === "device") {
+      // What the real CLI prints right before it opens the login page, after which it waits for the user.
+      err("Opening browser for Kimi device login: https://kimi.invalid/device?user_code=FAKE-CODE");
+      await sleep(60_000);
+      return;
+    }
+    const credential = process.env.FAKE_KIMI_CREDENTIAL;
+    if (credential && existsSync(credential)) {
+      const stored = JSON.parse(readFileSync(credential, "utf8"));
+      writeFileSync(credential, JSON.stringify({ ...stored, access_token: "renewed-token", expires_at: Math.round((Date.now() + 900_000) / 1000) }));
+    }
+    err("Logged in to managed:kimi-code.");
     return;
   }
 

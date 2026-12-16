@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { debug } from "./codex.mjs";
+import { debug, killTree } from "./codex.mjs";
 
 let cachedLaunch = null;
 const exec = promisify(execFile);
@@ -110,14 +110,15 @@ export async function kimiStatus() {
   }
   try {
     const { stdout } = await probe(launch, ["--version"]);
+    // The CLI counts a session logged in while a refresh token is stored, and renews the access token itself.
+    const loggedIn = (await kimiAccessToken()).canRefresh;
     return {
       found: true,
       source: launch.source,
       version: stdout.trim() || null,
       error: null,
-      // There is no headless login check, so a failed job is where auth problems surface.
-      loggedIn: null,
-      login: "not visible headless; a failed job reports login problems. Run `kimi login` once to authenticate.",
+      loggedIn,
+      login: loggedIn ? "a Kimi Code login is stored; the CLI renews its access token" : "not logged in; run `kimi login` once to authenticate",
     };
   } catch (error) {
     return {
@@ -182,6 +183,231 @@ export async function kimiDefaults(environment = process.env) {
   } catch {
     return { file, model: null, effort: null };
   }
+}
+
+// --- Usage: the same /usages endpoint the CLI's own /usage command draws on ------------------------
+
+// The sections of the user's config.toml the credential slot and the API base live in, as the section
+// header names them (without the brackets).
+const PROVIDER_SECTION = 'providers."managed:kimi-code"';
+const OAUTH_SECTION = 'providers."managed:kimi-code".oauth';
+
+function kimiHome(environment) {
+  const home = environment.HOME || environment.USERPROFILE;
+  return environment.KIMI_CODE_HOME || (home && path.join(home, ".kimi-code"));
+}
+
+/**
+ * The OAuth credential slot and API base the login wrote: the oauth key of the managed provider names a
+ * file under credentials/, and the provider's base_url names the region. Falls back to the plain slot and
+ * the default region when the config does not say.
+ */
+export async function kimiCredential({ environment = process.env } = {}) {
+  const home = kimiHome(environment);
+  let slot = "kimi-code";
+  let base = environment.KIMI_CODE_BASE_URL ?? "https://api.kimi.com/coding/v1";
+  try {
+    const contents = await readFile(path.join(home, "config.toml"), "utf8");
+    let section = "";
+    for (const line of contents.split(/\r?\n/)) {
+      const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+      if (header) {
+        section = header[1];
+        continue;
+      }
+      const pair = /^\s*([a-z_]+)\s*=\s*"([^"\r\n]+)"/.exec(line);
+      if (!pair) continue;
+      const [, key, value] = pair;
+      if (section === PROVIDER_SECTION && key === "base_url") base = value;
+      if (section === OAUTH_SECTION && key === "key") {
+        slot = value.startsWith("oauth/") ? value.slice(6) : value;
+      }
+    }
+  } catch {
+    // No config: the fallback slot and region stand.
+  }
+  if (!/^[a-z0-9-]+$/.test(slot)) slot = "kimi-code";
+  return { home, slot, base: base.replace(/\/+$/, "") };
+}
+
+/**
+ * The stored OAuth credential of the slot: the access token with its expiry in epoch milliseconds, and whether
+ * a refresh token is stored to renew it. The CLI empties both tokens when it revokes a login, which is what
+ * tells a renewable login from no login at all.
+ */
+export async function kimiAccessToken({ environment = process.env } = {}) {
+  const { home, slot } = await kimiCredential({ environment });
+  try {
+    const parsed = JSON.parse(await readFile(path.join(home, "credentials", `${slot}.json`), "utf8"));
+    const token = typeof parsed.access_token === "string" && parsed.access_token ? parsed.access_token : null;
+    const expiresAt = typeof parsed.expires_at === "number" ? parsed.expires_at * 1000 : null;
+    return {
+      token: token && expiresAt ? token : null,
+      expiresAt,
+      canRefresh: typeof parsed.refresh_token === "string" && parsed.refresh_token.length > 0,
+    };
+  } catch {
+    return { token: null, expiresAt: null, canRefresh: false };
+  }
+}
+
+// The access token lives fifteen minutes, and only the CLI renews it. With a refresh token stored, `kimi login`
+// is that renewal and nothing more: it refreshes silently, opens no browser and spends no model quota. Without
+// one it turns into the device-code flow and opens the login page in the browser — so the bridge calls it only
+// when a refresh token is stored, and ends the process as soon as that flow shows. The calls of one process are
+// shared: the panel and a tool may ask at once.
+const LOGIN_TIMEOUT_MS = 30_000;
+const DEVICE_LOGIN = "device login";
+let reloginInFlight = null;
+
+function renewLogin(launch) {
+  return new Promise((resolve) => {
+    let done = false;
+    let deviceFlow = false;
+    let seen = "";
+    const finish = (outcome) => {
+      if (done) return;
+      done = true;
+      resolve(outcome);
+    };
+    const child = execFile(
+      launch.command,
+      [...launch.args, "login"],
+      { timeout: LOGIN_TIMEOUT_MS, windowsHide: true },
+      (error, _stdout, stderr) => {
+        // What the CLI said comes first; a process that never ran leaves only the spawn error.
+        const detail = String(stderr ?? "").trim() || (error ? error.message : "");
+        if (!error) return finish({ ok: true, detail });
+        finish({ ok: false, reason: deviceFlow ? "browser" : error.killed || error.signal ? "timeout" : "failed", detail });
+      },
+    );
+    // The marker means the CLI is waiting for the user in the browser; nothing more will come from this process.
+    child.stderr?.on("data", (chunk) => {
+      seen = (seen + String(chunk)).slice(-4096);
+      if (!deviceFlow && seen.includes(DEVICE_LOGIN)) {
+        deviceFlow = true;
+        killTree(child);
+      }
+    });
+  });
+}
+
+/** Renews the stored Kimi login through the CLI; the note above says when the bridge may call it. */
+export async function kimiRelogin() {
+  reloginInFlight ??= (async () => {
+    const launch = await resolveKimi();
+    debug("kimi login: renewing the access token");
+    return renewLogin(launch);
+  })().finally(() => {
+    reloginInFlight = null;
+  });
+  return reloginInFlight;
+}
+
+// A token with less than this left is renewed before use: the request itself takes about a second.
+const RENEW_MARGIN_MS = 60_000;
+
+const unavailable = (reason, error, extra = {}) => ({ available: false, reason, error, windows: [], extraUsage: null, ...extra });
+
+const firstLine = (text) => text.split(/\r?\n/).find((line) => line.trim())?.trim() ?? "";
+
+// What a failed renewal means for the user. The device-code page the CLI may have opened is not repeated.
+function loginFailure(login) {
+  if (login.reason === "browser") {
+    return "the stored Kimi login was revoked: the CLI opened the login page in the browser — finish it there, or run `kimi login`";
+  }
+  if (login.reason === "timeout") return `kimi login did not finish in ${LOGIN_TIMEOUT_MS / 1000} seconds`;
+  return `renewing the Kimi login did not succeed: ${firstLine(login.detail) || "the CLI said nothing"}`;
+}
+
+/**
+ * The subscription usage of the Kimi Code plan: the same `/usages` endpoint the CLI's own /usage command
+ * draws on, called with the access token the login stored. The token lives fifteen minutes, so an expired
+ * one is renewed by `kimi login` before the call, and a token refused before its expiry is renewed once.
+ */
+export async function kimiUsage({ environment = process.env, fetchImpl = fetch } = {}) {
+  const { base } = await kimiCredential({ environment });
+  let credential = await kimiAccessToken({ environment });
+
+  // One call of the endpoint. It answers with the outcome, or with null when the token was refused (HTTP 401)
+  // and a renewed one may still be worth a try.
+  const ask = async (token) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    const failure = (error) =>
+      error.name === "AbortError"
+        ? unavailable("timeout", "the usage request timed out")
+        : unavailable("unreachable", `the usage request failed: ${error.message}`);
+    // The timeout covers the body too: the answer is read whole while it still runs.
+    let response;
+    let body = "";
+    try {
+      response = await fetchImpl(`${base}/usages`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (response.ok) body = await response.text();
+    } catch (error) {
+      return failure(error);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status === 401) return null;
+    if (!response.ok) return unavailable("http", `the usage request answered HTTP ${response.status}`, { status: response.status });
+    let payload;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return unavailable("not-json", "the usage answer is not JSON");
+    }
+    const usages = payload && typeof payload === "object" ? payload.usages ?? {} : {};
+    const entry = (raw) => {
+      const ratio = raw && typeof raw === "object" ? raw.used_ratio : undefined;
+      if (typeof ratio !== "number" || !Number.isFinite(ratio)) return null;
+      const resetAt = typeof raw.reset_time === "string" && raw.reset_time ? Date.parse(raw.reset_time) || null : null;
+      return { usedPercent: Math.round(ratio * 1000) / 10, resetsAt: resetAt };
+    };
+    const windows = [
+      ["fiveHour", "limit_5h"],
+      ["weekly", "limit_7d"],
+      ["monthTotal", "limit_month_total"],
+      ["monthCode", "limit_month_code"],
+    ]
+      .map(([id, key]) => ({ id, ...(entry(usages[key]) ?? { usedPercent: null, resetsAt: null }) }))
+      .filter((window) => window.usedPercent !== null);
+    const wallet = payload?.boosterWallet?.balance;
+    const extraUsage =
+      wallet?.type === "BOOSTER" && typeof wallet.amountLeft === "number"
+        ? { amountLeft: wallet.amountLeft, currency: payload.boosterWallet.monthlyChargeLimit?.currency ?? "" }
+        : null;
+    if (!windows.length && !extraUsage) {
+      return unavailable("no-plan", "the usage answer named no windows (is this a Kimi Code plan?)");
+    }
+    return { available: true, reason: null, error: null, windows, extraUsage };
+  };
+
+  // Two rounds at most: renew the login once, then ask again with what the CLI stored.
+  for (let round = 0; round < 2; round++) {
+    const stale = !credential.token || credential.expiresAt <= Date.now() + RENEW_MARGIN_MS;
+    if (!stale) {
+      const answer = await ask(credential.token);
+      if (answer) return answer;
+      if (round > 0 || !credential.canRefresh) return unavailable("rejected", "Kimi refused the stored login; run `kimi login`");
+    } else if (round > 0) {
+      return unavailable("login-failed", "kimi login stored no fresh token; run `kimi login`");
+    } else if (!credential.canRefresh) {
+      return unavailable(
+        "no-login",
+        credential.token
+          ? "the stored Kimi token has expired and cannot be renewed; run `kimi login`"
+          : "no stored Kimi login found (run `kimi login`)",
+      );
+    }
+    const login = await kimiRelogin().catch((error) => ({ ok: false, reason: "failed", detail: error.message }));
+    if (!login.ok) return unavailable(login.reason, loginFailure(login));
+    credential = await kimiAccessToken({ environment });
+  }
+  return unavailable("login-failed", "kimi login stored no fresh token; run `kimi login`");
 }
 
 // The prompt itself goes into a scratch file: Kimi takes it as one argv value, and Windows command lines

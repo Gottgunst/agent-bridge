@@ -48,7 +48,7 @@ const context = (theme, locale) => ({
 });
 
 /** One panel page inside a stand-in host. `embedded` false opens it the way it opens from disk, without a host. */
-function openPage(client, { answers = true, failing = "", embedded = true, slowStatus = 0 } = {}) {
+function openPage(client, { answers = true, failing = "", embedded = true, slowStatus = 0, canned = {} } = {}) {
   const document = new Document(page);
   const host = {
     log: [],
@@ -120,7 +120,10 @@ function openPage(client, { answers = true, failing = "", embedded = true, slowS
           (result) => notify({ jsonrpc: "2.0", id: message.id, result }),
           (error) => notify({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: error.message } }),
         );
-      if (name === failing) {
+      // A canned answer stands in for a reading the stand cannot produce, such as a logged-in Kimi plan.
+      if (canned[name]) {
+        notify({ jsonrpc: "2.0", id: message.id, result: canned[name] });
+      } else if (name === failing) {
         notify({
           jsonrpc: "2.0",
           id: message.id,
@@ -209,21 +212,39 @@ try {
   check("credits", /Кредиты сброса: 2/.test(quota) && /Покупные кредиты: 1\s250/.test(quota), quota);
   check("token statistics", /Токены: сегодня 84\s320 · за 7 дней 278\s136\s312/.test(quota) && /всего 3,4 млрд · рекорд дня 260 млн/.test(quota), quota);
   const rows = byId(opened, "defaults").querySelectorAll(".choice");
-  const selectOf = (kind, field) =>
-    byId(opened, "defaults").querySelectorAll("select").find((select) => select.dataset.kind === kind && select.dataset.field === field);
+  const selectOf = (kind, provider, field) =>
+    byId(opened, "defaults")
+      .querySelectorAll("select")
+      .find((select) => select.dataset.kind === kind && select.dataset.provider === provider && select.dataset.field === field);
   const valuesOf = (select) => select.options.map((option) => option.value).join(",");
-  check("a row with three dropdowns for every kind", rows.length === 3 && byId(opened, "defaults").querySelectorAll("select").length === 9);
-  check("the provider dropdowns hold codex", ["plan", "review", "run"].every((kind) => selectOf(kind, "provider").value === "codex"));
-  check("the plan dropdowns hold the codex config's choice", selectOf("plan", "model").value === "gpt-6.2-sol" && selectOf("plan", "effort").value === "medium", text(rows[0]));
-  check("the review dropdowns hold the plugin settings' choice", selectOf("review", "model").value === "gpt-6-luna" && selectOf("review", "effort").value === "low", text(rows[1]));
-  check("the model list offers every model plus the codex default", valuesOf(selectOf("plan", "model")) === ",gpt-6.3-astra,gpt-6.2-sol,gpt-6-luna", valuesOf(selectOf("plan", "model")));
-  check("efforts follow the chosen model", valuesOf(selectOf("plan", "effort")) === ",low,medium,high,xhigh,max", valuesOf(selectOf("plan", "effort")));
+  const routeOf = (kind, provider) =>
+    byId(opened, "defaults").querySelector(`button[data-act="route"][data-kind="${kind}"][data-provider="${provider}"]`);
+  check(
+    "two slot rows with two dropdowns for every kind",
+    byId(opened, "defaults").querySelectorAll(".kind-block").length === 3 &&
+      rows.length === 6 &&
+      byId(opened, "defaults").querySelectorAll("select").length === 12,
+  );
+  check("the routing toggles start on codex", ["plan", "review", "run"].every((kind) => routeOf(kind, "codex").classList.contains("route-active")));
+  check(
+    "the plan rows hold both configs' choices",
+    selectOf("plan", "codex", "model").value === "gpt-6.2-sol" && selectOf("plan", "codex", "effort").value === "medium" &&
+      selectOf("plan", "kimi", "model").value === "kimi-code/kimi-for-coding",
+    text(byId(opened, "defaults")),
+  );
+  check("the review codex row holds the plugin settings' choice", selectOf("review", "codex", "model").value === "gpt-6-luna" && selectOf("review", "codex", "effort").value === "low");
+  check(
+    "each row lists its own provider's models",
+    valuesOf(selectOf("plan", "codex", "model")) === ",gpt-6.3-astra,gpt-6.2-sol,gpt-6-luna" &&
+      valuesOf(selectOf("plan", "kimi", "model")).includes("kimi-code/kimi-for-coding,kimi-code/kimi-for-coding-highspeed,kimi-code/k3.1-pro,kimi-code/k3.1-pro-highspeed"),
+  );
+  check("efforts follow the chosen model", valuesOf(selectOf("plan", "codex", "effort")) === ",low,medium,high,xhigh,max", valuesOf(selectOf("plan", "codex", "effort")));
   check(
     "an unsupported effort stays visible and is called out",
-    /ultra/.test(valuesOf(selectOf("run", "effort"))) && /does not support this effort/.test(text(rows[2])),
-    text(rows[2]),
+    /ultra/.test(valuesOf(selectOf("run", "codex", "effort"))) && /does not support this effort/.test(text(byId(opened, "defaults"))),
+    text(byId(opened, "defaults")),
   );
-  check("the sources are named", /модель и усилие — из конфига Codex/.test(text(rows[0])) && /из настроек плагина/.test(text(rows[1])), `${text(rows[0])} | ${text(rows[1])}`);
+  check("the sources are named per row", /модель и усилие — из конфига Codex/.test(text(rows[0])) && /из конфига Kimi/.test(text(rows[1])), `${text(rows[0])} | ${text(rows[1])}`);
   check("no reset while nothing is saved", !byId(opened, "defaults").querySelector('button[data-act="reset"]'));
   check(
     "the hint explains saving and resetting",
@@ -234,42 +255,39 @@ try {
   console.log("changing the defaults");
   const saves = () => calls(opened, "codex_defaults").length;
   const savesBefore = saves();
-  const planModel = selectOf("plan", "model");
+  const planModel = selectOf("plan", "codex", "model");
   planModel.value = "gpt-6-luna";
   planModel.dispatchEvent({ type: "change" });
   check(
     "a changed dropdown saves at once",
-    saves() === savesBefore + 1 && host.log.at(-1).params.arguments.kind === "plan" && host.log.at(-1).params.arguments.model === "gpt-6-luna",
+    saves() === savesBefore + 1 && host.log.at(-1).params.arguments.kind === "plan" && host.log.at(-1).params.arguments.provider === "codex" &&
+      host.log.at(-1).params.arguments.model === "gpt-6-luna",
   );
   await waitFor(() => /из панели моста/.test(text(byId(opened, "defaults"))), "the saved row");
   check(
     "the saved row names the panel and offers a reset",
-    /Планирование.*gpt-6-luna/.test(text(byId(opened, "defaults"))) && byId(opened, "defaults").querySelectorAll('button[data-act="reset"]').length === 1,
+    /gpt-6-luna/.test(text(byId(opened, "defaults"))) && byId(opened, "defaults").querySelectorAll('button[data-act="reset"]').length === 1,
     text(byId(opened, "defaults")),
   );
   click(byId(opened, "defaults").querySelector('button[data-act="reset"]'));
   await waitFor(() => /модель и усилие — из конфига Codex/.test(text(byId(opened, "defaults"))), "the reset row");
   check(
     "a reset returns the row and removes the button",
-    selectOf("plan", "model").value === "gpt-6.2-sol" && !byId(opened, "defaults").querySelector('button[data-act="reset"]'),
+    selectOf("plan", "codex", "model").value === "gpt-6.2-sol" && !byId(opened, "defaults").querySelector('button[data-act="reset"]'),
     text(byId(opened, "defaults")),
   );
 
-  console.log("switching a kind to kimi");
-  const planProvider = selectOf("plan", "provider");
-  planProvider.value = "kimi";
-  planProvider.dispatchEvent({ type: "change" });
-  await waitFor(() => /kimi-code\/kimi-for-coding/.test(text(byId(opened, "defaults"))), "the kimi models");
+  console.log("routing a kind to kimi");
+  const savesBeforeRouting = saves();
+  click(routeOf("plan", "kimi"));
   check(
-    "a provider switch rebuilds the model list",
-    selectOf("plan", "provider").value === "kimi" &&
-      valuesOf(selectOf("plan", "model")).includes(
-        "kimi-code/kimi-for-coding,kimi-code/kimi-for-coding-highspeed,kimi-code/k3.1-pro,kimi-code/k3.1-pro-highspeed",
-      ),
-    text(byId(opened, "defaults")),
+    "the routing toggle saves at once",
+    saves() === savesBeforeRouting + 1 && host.log.at(-1).params.arguments.kind === "plan" && host.log.at(-1).params.arguments.default_provider === "kimi",
   );
-  click(byId(opened, "defaults").querySelector('button[data-act="reset"]'));
-  await waitFor(() => /gpt-6\.2-sol/.test(valuesOf(selectOf("plan", "model"))), "the codex models are back");
+  await waitFor(() => routeOf("plan", "kimi").classList.contains("route-active"), "the kimi route turns active");
+  check("the kimi row stays visible with its own models", valuesOf(selectOf("plan", "kimi", "model")).includes("kimi-code/kimi-for-coding"));
+  click(routeOf("plan", "codex"));
+  await waitFor(() => routeOf("plan", "codex").classList.contains("route-active"), "the codex route turns back");
 
   console.log("a save against a slow status");
   const racing = openPage(client, { slowStatus: 250 });
@@ -404,6 +422,51 @@ try {
   const plain = openPage(client, { embedded: false });
   pages.push(plain);
   check("opened from disk, the page says where it works", /работает внутри ZCode/.test(text(byId(plain, "notice"))) && calls(plain).length === 0, text(byId(plain, "notice")));
+
+  // The stand has no Kimi login: the quota says so in the panel's words rather than in the bridge's.
+  const noKimi = openPage(client);
+  pages.push(noKimi);
+  await waitFor(() => /Kimi:/.test(text(byId(noKimi, "quota"))), "the note about the missing Kimi login");
+  check(
+    "the kimi quota says why it is unreadable, in the panel's words",
+    /Kimi: вход не выполнен — выполните kimi login/.test(text(byId(noKimi, "quota"))),
+    text(byId(noKimi, "quota")).slice(-160),
+  );
+  const withKimi = openPage(client, {
+    canned: {
+      codex_usage: {
+        content: [{ type: "text", text: "Usage windows are not available. Is Codex logged in with a ChatGPT account?\n\nKimi Code plan:" }],
+        structuredContent: {
+          // No ChatGPT plan here: the Kimi reading must not hang on it.
+          available: false,
+          error: "Usage windows are not available. Is Codex logged in with a ChatGPT account?",
+          plan: null,
+          tokens: null,
+          tokenError: null,
+          kimi: {
+            available: true,
+            reason: null,
+            error: null,
+            windows: [
+              { id: "fiveHour", usedPercent: 12.5, resetsAt: Date.now() + 3600_000 },
+              { id: "monthTotal", usedPercent: 40, resetsAt: null },
+              { id: "monthCode", usedPercent: 22, resetsAt: null },
+            ],
+            extraUsage: { amountLeft: 1_200_000_000, currency: "USD" },
+          },
+        },
+      },
+    },
+  });
+  pages.push(withKimi);
+  await waitFor(() => /Kimi/.test(text(byId(withKimi, "quota"))), "the kimi quota");
+  const kimiText = text(byId(withKimi, "quota"));
+  check(
+    "the kimi quota is drawn even without a ChatGPT plan",
+    /Квота недоступна/.test(kimiText) && /5 часов Kimi\s*12[.,]5%/.test(kimiText) && /Месяц \(всего\): 40%/.test(kimiText) &&
+      /Месяц \(кодинг\): 22%/.test(kimiText) && /Дополнительный объём: 12/.test(kimiText),
+    kimiText.slice(-240),
+  );
 
   const trouble = openPage(client, { failing: "codex_usage" });
   pages.push(trouble);

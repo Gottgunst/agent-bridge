@@ -13,6 +13,7 @@ import {
   kimiDefaults,
   kimiSessionDirectory,
   kimiStatus,
+  kimiUsage,
   resolveKimi,
 } from "./kimi.mjs";
 import { accountUsage, codexDefaults, modelCatalog, threadDirectory } from "./catalog.mjs";
@@ -150,21 +151,33 @@ function envDefaults(kind) {
   return { provider: provider && PROVIDERS.includes(provider) ? provider : null, model: setting("MODEL"), effort: setting("EFFORT") };
 }
 
-// What a kind runs with when the call names none: a choice saved from the panel wins, else the plugin
-// setting, else nothing — the provider defaults to codex, the model and effort to the CLI then picked by
-// itself. A saved null model or effort lets the CLI pick even when the plugin setting has a value.
+// Each kind keeps a choice per provider, so the panel shows both assignments at once. The plugin settings
+// were Codex-shaped before the slots existed, so their model and effort feed the codex slot; the kimi slot
+// has no plugin setting and falls straight to the Kimi config. Fields merge per field: a panel-saved model
+// leaves the effort with the plugin setting. A saved null lets the CLI pick; the config is the last fallback.
 function defaultsFor(kind) {
   const env = envDefaults(kind);
   const stored = storedChoices()[kind];
+  const field = (saved, name, setting) =>
+    saved && name in saved ? { value: saved[name], source: "panel" } : setting ? { value: setting, source: "settings" } : { value: null, source: null };
+  const slot = (provider) => {
+    const saved = stored?.[provider];
+    const settings = provider === "codex" ? { model: env.model, effort: env.effort } : { model: null, effort: null };
+    return {
+      model: field(saved, "model", settings.model),
+      effort: field(saved, "effort", settings.effort),
+    };
+  };
   return {
     provider: stored && "provider" in stored ? stored.provider : env.provider,
-    model: stored && "model" in stored ? stored.model : env.model,
-    effort: stored && "effort" in stored ? stored.effort : env.effort,
+    codex: slot("codex"),
+    kimi: slot("kimi"),
   };
 }
 
 // The choices saved from the session panel live in a file of their own, so that codex_defaults can change them
-// without the ZCode settings screen. A saved field beats the plugin setting.
+// without the ZCode settings screen. A saved field beats the plugin setting. Entries written before the slots
+// existed were flat {model, effort}: they migrate to the codex slot.
 const BRIDGE_HOME = (process.env.AGENT_BRIDGE_HOME ?? "").trim() || path.join(os.homedir(), ".agent-bridge");
 const SETTINGS_FILE = path.join(BRIDGE_HOME, "settings.json");
 
@@ -177,12 +190,17 @@ function storedChoices() {
       const entry = parsed[kind];
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
       const saved = {};
-      if (typeof entry.provider === "string" && PROVIDERS.includes(entry.provider)) {
-        saved.provider = entry.provider;
-      }
-      if ("model" in entry && (entry.model === null || typeof entry.model === "string")) saved.model = entry.model;
-      if ("effort" in entry && (entry.effort === null || typeof entry.effort === "string")) saved.effort = entry.effort;
-      if (Object.keys(saved).length) clean[kind] = saved;
+      if (typeof entry.provider === "string" && PROVIDERS.includes(entry.provider)) saved.provider = entry.provider;
+      const slot = (raw) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+        const fields = {};
+        if ("model" in raw && (raw.model === null || typeof raw.model === "string")) fields.model = raw.model;
+        if ("effort" in raw && (raw.effort === null || typeof raw.effort === "string")) fields.effort = raw.effort;
+        return Object.keys(fields).length ? fields : null;
+      };
+      saved.codex = slot(entry.codex) ?? slot({ model: entry.model, effort: entry.effort });
+      saved.kimi = slot(entry.kimi);
+      if (saved.provider || saved.codex || saved.kimi) clean[kind] = saved;
     }
     return clean;
   } catch {
@@ -221,10 +239,10 @@ async function providerCatalog(provider) {
 }
 
 /**
- * The provider, model and effort a job runs with: the call's arguments, else the plugin settings, else the
- * CLI's own choice. A model that belongs to the other provider is refused with a hint, and so is an effort
- * the model does not support: Codex accepts one without a word, and a mistyped Kimi alias would silently
- * fall back to another model.
+ * The provider, model and effort a job runs with: the call's arguments, else the provider's own slot of the
+ * kind (panel choice, then the plugin settings for codex), else the CLI's own choice. A model that belongs
+ * to the other provider is refused with a hint, and so is an effort the model does not support: Codex
+ * accepts one without a word, and a mistyped Kimi alias would silently fall back to another model.
  */
 async function settleChoice(kind, args) {
   const defaults = defaultsFor(kind);
@@ -232,15 +250,15 @@ async function settleChoice(kind, args) {
   const askedModel = text(args, "model");
   const askedEffort = choice(args, "effort", EFFORTS);
   const provider = askedProvider ?? defaults.provider ?? "codex";
+  const slot = defaults[provider];
   // A foreign default model is dropped below, so the model stays mutable.
-  let model = askedModel ?? defaults.model;
-  const effort = askedEffort ?? defaults.effort;
+  let model = askedModel ?? slot.model.value;
+  const effort = askedEffort ?? slot.effort.value;
   // Names the place the user has to fix when a value turns out to be unusable.
   const blamed = (field, asked) => {
     if (asked !== undefined) return `Argument "${field}"`;
-    const stored = storedChoices()[kind];
-    if (stored && field.toLowerCase() in stored) {
-      return `The choice in the Agent Bridge panel for ${KIND_LABELS[kind]}`;
+    if (defaults[provider][field.toLowerCase()]?.source === "panel") {
+      return `The choice in the Agent Bridge panel for ${PROVIDER_LABELS[provider]} ${KIND_LABELS[kind]}`;
     }
     return `The plugin setting "${SETTING_TITLES[kind + field]}"`;
   };
@@ -252,13 +270,13 @@ async function settleChoice(kind, args) {
     );
   }
   const notes = [];
-  // A default model of the other provider is not the user's choice for this one: dropped with a note, the way
-  // a provider switch clears it. An explicitly named foreign model stays a refusal — that is the caller's mistake.
+  // A slot holds its own provider's models; a foreign id in it (a hand-edited file, mostly) is dropped with
+  // a note. An explicitly named foreign model stays a refusal — that is the caller's mistake.
   if (!askedModel && model && provider === "codex" && KIMI_MODEL_PATTERN.test(model)) {
-    notes.push(`The default model "${model}" belongs to Kimi and is ignored for Codex; Codex picks its own.`);
+    notes.push(`The saved model "${model}" belongs to Kimi and is ignored for Codex; Codex picks its own.`);
     model = null;
   } else if (!askedModel && model && provider === "kimi" && CODEX_MODEL_PATTERN.test(model)) {
-    notes.push(`The default model "${model}" belongs to Codex and is ignored for Kimi; Kimi picks its own.`);
+    notes.push(`The saved model "${model}" belongs to Codex and is ignored for Kimi; Kimi picks its own.`);
     model = null;
   } else if (provider === "codex" && askedModel && KIMI_MODEL_PATTERN.test(askedModel)) {
     throw new ToolError(
@@ -299,69 +317,69 @@ async function settleChoice(kind, args) {
   return { provider, model, effort, notes };
 }
 
-// What each kind of task runs with when a call names nothing: null means the CLI decides by itself.
+// What every slot of every kind runs with when a call names nothing: null means the CLI decides by itself.
+// Six flat entries, one per kind and provider, plus the routing provider each kind would use.
 async function defaultChoices(models) {
-  const configured = await codexDefaults();
-  const kimiConfigured = await kimiDefaults();
+  const configured = { codex: await codexDefaults(), kimi: await kimiDefaults() };
   const choices = [];
+  const routing = {};
   for (const kind of KINDS) {
-    const env = envDefaults(kind);
-    const stored = storedChoices()[kind];
-    const saved = (field) => stored && field in stored;
-    const provider = saved("provider") ? stored.provider : env.provider ?? "codex";
-    const configOf = provider === "kimi" ? kimiConfigured : configured;
-    const catalogOf = provider === "kimi" ? { models: KIMI_CATALOG } : { models };
-    // A value comes from the panel, else from the plugin settings, else from the CLI config, else from the CLI itself.
-    const source = (field, setting, config) =>
-      saved(field) ? "bridge panel" : setting ? "plugin settings" : config ? (provider === "kimi" ? "Kimi config" : "Codex config") : null;
-    const model = saved("model")
-      ? stored.model
-      : env.model ?? configOf.model ?? catalogOf.models?.find((entry) => entry.isDefault)?.id ?? null;
-    const effort = saved("effort") ? stored.effort : env.effort ?? configOf.effort ?? null;
-    const entry = catalogOf.models?.find((item) => item.id === model && !item.hidden) ?? null;
-    const warnings = [];
-    // A default of the other provider is ignored the way settleChoice drops it: named, not fatal.
-    if (model && provider === "codex" && KIMI_MODEL_PATTERN.test(model)) {
-      warnings.push(`this default model belongs to Kimi and is ignored here`);
-    } else if (model && provider === "kimi" && CODEX_MODEL_PATTERN.test(model)) {
-      warnings.push(`this default model belongs to Codex and is ignored here`);
-    } else if (model && catalogOf.models && !entry) {
-      warnings.push(`this model is not available to ${PROVIDER_LABELS[provider]}`);
+    const defaults = defaultsFor(kind);
+    routing[kind] = defaults.provider ?? "codex";
+    for (const provider of PROVIDERS) {
+      const slot = defaults[provider];
+      const configOf = configured[provider];
+      const catalogOf = provider === "kimi" ? { models: KIMI_CATALOG } : { models };
+      const configName = provider === "kimi" ? "Kimi config" : "Codex config";
+      // A panel choice is authoritative even when it is null: the null pins "let the CLI pick". An empty
+      // plugin setting still falls through to the CLI config.
+      const resolve = (field, configValue) => {
+        if (slot[field].source === "panel") return { value: slot[field].value, source: "bridge panel" };
+        if (slot[field].value !== null) return { value: slot[field].value, source: "plugin settings" };
+        return { value: configValue ?? null, source: configValue != null ? configName : null };
+      };
+      const model = resolve("model", configOf.model);
+      const effort = resolve("effort", configOf.effort);
+      const entry = catalogOf.models?.find((item) => item.id === model.value && !item.hidden) ?? null;
+      const warnings = [];
+      if (model.value && catalogOf.models && !entry) {
+        warnings.push(`this model is not available to ${PROVIDER_LABELS[provider]}`);
+      }
+      if (effort.value && provider === "codex" && entry && !entry.efforts.includes(effort.value)) {
+        warnings.push(`model ${model.value} does not support this effort`);
+      }
+      if (provider === "kimi" && effort.value) {
+        warnings.push("Kimi has no effort flag; the effort comes from its config [thinking]");
+      }
+      choices.push({
+        kind,
+        provider,
+        model: model.value,
+        effort: effort.value,
+        modelSource: model.source,
+        effortSource: effort.source,
+        warnings,
+      });
     }
-    if (effort && provider === "codex" && entry && !entry.efforts.includes(effort)) {
-      warnings.push(`model ${model} does not support this effort`);
-    }
-    if (provider === "kimi" && effort) {
-      warnings.push("Kimi has no effort flag; the effort comes from its config [thinking]");
-    }
-    choices.push({
-      kind,
-      provider,
-      providerSource: saved("provider") ? "bridge panel" : env.provider ? "plugin settings" : null,
-      model,
-      effort,
-      modelSource: source("model", env.model, configOf.model),
-      effortSource: source("effort", env.effort, configOf.effort),
-      warnings,
-    });
   }
-  return choices;
+  return { choices, routing };
 }
 
-// The same choices as the lines codex_status prints, with unusable settings pointed out.
-function describeDefaults(choices) {
-  return choices.map((choice) => {
-    const label = { plan: "Planning", review: "Review", run: "Execution" }[choice.kind];
-    return (
-      `${label}: provider ${choice.provider}` +
-      `${choice.providerSource ? ` (${choice.providerSource})` : ""}, ` +
-      `model ${choice.model ?? "the CLI default"}` +
-      `${choice.modelSource ? ` (${choice.modelSource})` : ""}, ` +
-      `effort ${choice.effort ?? "the model default"}` +
-      `${choice.effort && choice.effortSource ? ` (${choice.effortSource})` : ""}` +
-      `${choice.warnings.length ? `. Warning: ${choice.warnings.join("; ")}.` : ""}`
+// The same choices as the lines codex_status prints, with unusable settings pointed out. The routing line
+// of each kind comes first, then the two slots — Codex and Kimi — with their own model and effort.
+function describeDefaults(choices, routing) {
+  const label = (kind) => ({ plan: "Planning", review: "Review", run: "Execution" }[kind]);
+  const lines = KINDS.map((kind) => `${label(kind)}: ${PROVIDER_LABELS[routing[kind]]} runs by default`);
+  for (const choice of choices) {
+    lines.push(
+      `${label(choice.kind)} (${PROVIDER_LABELS[choice.provider]}): model ${choice.model ?? "the CLI default"}` +
+        `${choice.modelSource ? ` (${choice.modelSource})` : ""}, ` +
+        `effort ${choice.effort ?? "the model default"}` +
+        `${choice.effort && choice.effortSource ? ` (${choice.effortSource})` : ""}` +
+        `${choice.warnings.length ? `. Warning: ${choice.warnings.join("; ")}.` : ""}`,
     );
-  });
+  }
+  return lines;
 }
 
 // --- Plan usage, as percentages of a time window rather than token counts ---------------------------
@@ -396,6 +414,21 @@ function windowLine(label, window) {
   const date = window.resetsAt ? new Date(window.resetsAt * 1000) : null;
   const at = date ? ` on ${dayString(date)} at ${pad(date.getHours())}:${pad(date.getMinutes())} (in ${until(window.resetsAt)})` : "";
   return `${label}: ${window.usedPercent}% used${at ? `, resets${at}` : ""}`;
+}
+
+/** The Kimi Code part of the usage text: the plan windows and the wallet, or why they are not available. */
+function kimiUsageLines(kimi) {
+  if (!kimi.available) return [`Kimi usage: ${kimi.error}`];
+  const names = { fiveHour: "5-hour window", weekly: "Weekly window", monthTotal: "Month (total)", monthCode: "Month (coding)" };
+  const lines = ["Kimi Code plan:"];
+  for (const window of kimi.windows) {
+    const reset = window.resetsAt ? `, resets ${until(window.resetsAt / 1000)}` : "";
+    lines.push(`${names[window.id] ?? window.id}: ${window.usedPercent}% used${reset}.`);
+  }
+  if (kimi.extraUsage) {
+    lines.push(`Extra usage left: ${number(kimi.extraUsage.amountLeft / 100)}${kimi.extraUsage.currency ? ` ${kimi.extraUsage.currency}` : ""}.`);
+  }
+  return lines;
 }
 
 /** The windows, plan and credits of one `account/rateLimits/read` result, in the shape the bridge prints. */
@@ -1358,7 +1391,7 @@ const TOOLS = [
       const status = await codexStatus();
       const kimi = await kimiStatus();
       const { models, error } = await currentCatalog();
-      const choices = await defaultChoices(models);
+      const { choices, routing } = await defaultChoices(models);
       const lines = [];
       if (status.found) {
         lines.push(
@@ -1375,7 +1408,9 @@ const TOOLS = [
       } else if (kimi.found) {
         lines.push(
           `Kimi Code CLI ${kimi.version ?? "(version unknown)"} found via ${kimi.source}.`,
-          "Login state is not visible headless; a failed Kimi job names login problems. Run `kimi login` once to authenticate.",
+          kimi.loggedIn
+            ? "Logged in: a Kimi Code login is stored; the CLI renews its access token."
+            : "Not logged in. Run `kimi login` in a terminal, then call this again.",
           "Kimi runs without the Codex OS sandbox: for planning and review, read-only holds as an instruction in the prompt.",
           "Kimi takes the reasoning effort from the [thinking] section of ~/.kimi-code/config.toml; the bridge cannot pass one.",
         );
@@ -1385,7 +1420,7 @@ const TOOLS = [
       lines.push(
         "",
         "Defaults, changeable in the session panel or in the plugin settings (Settings → Plugins → Agent Bridge):",
-        ...describeDefaults(choices),
+        ...describeDefaults(choices, routing),
         "",
       );
       if (models) {
@@ -1440,7 +1475,7 @@ const TOOLS = [
           },
           kimi: {
             found: kimi.found,
-            loggedIn: null,
+            loggedIn: kimi.loggedIn,
             version: kimi.version ?? null,
             source: kimi.source ?? null,
             login: kimi.found ? kimi.login : null,
@@ -1456,6 +1491,7 @@ const TOOLS = [
           },
         },
         defaults: choices,
+        routing,
         // The Codex models stay on the top level for the panel and the callers of the old shape.
         models: codexModels,
         catalogError: error ?? null,
@@ -1465,15 +1501,16 @@ const TOOLS = [
   {
     name: "codex_usage",
     description:
-      "Show the ChatGPT plan usage that Codex draws on, without spending quota: the 5-hour and weekly windows with their " +
-      "reset times, rate-limit reset credits and token statistics (lifetime, busiest day, today, last 7 days). " +
-      "Call it to judge whether a costly plan or review fits, or to explain a usage-limit failure. " +
-      "Kimi has no headless usage report, so this tool covers Codex only.",
+      "Show the plan usage of both providers without spending quota: the ChatGPT windows of Codex (5-hour and weekly, " +
+      "reset times, rate-limit reset credits, token statistics) and the Kimi Code windows (5-hour, weekly, monthly, plus " +
+      "the extra-usage wallet) from the Kimi API; a stored Kimi login whose fifteen-minute token has expired is " +
+      "renewed through kimi login, which spends no model quota. Call it to judge whether a costly plan or review " +
+      "fits, or to explain a usage-limit failure.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    annotations: { title: "Show Codex plan usage", readOnlyHint: true },
+    annotations: { title: "Show plan usage of both providers", readOnlyHint: true },
     async run() {
       // The same reading for machines: the session panel draws it.
-      const data = { available: false, error: null, plan: null, tokens: null, tokenError: null };
+      const data = { available: false, error: null, plan: null, tokens: null, tokenError: null, kimi: { available: false, error: null, windows: [], extraUsage: null } };
       let launch;
       try {
         launch = await resolveCodex();
@@ -1481,10 +1518,12 @@ const TOOLS = [
         data.error = error.message;
         return textResult(error.message, true, data);
       }
-      const { limits, tokens } = await accountUsage(launch);
+      const [account, kimi] = await Promise.all([accountUsage(launch), kimiUsage()]);
+      const { limits, tokens } = account;
+      data.kimi = kimi;
       if (limits.error) {
         data.error = limits.error;
-        return textResult(`Usage windows are not available: ${limits.error}`, true, data);
+        return textResult([`Usage windows are not available: ${limits.error}`, "", ...kimiUsageLines(kimi)].join("\n"), true, data);
       }
       const snapshot = usageSnapshot(limits.result);
       const lines = [];
@@ -1536,34 +1575,40 @@ const TOOLS = [
             `today ${today}; last 7 reported days ${number(recent.week)}.`,
         );
       }
-      return textResult(lines.join("\n"), !snapshot, data);
+      lines.push("", ...kimiUsageLines(kimi));
+      return textResult(lines.join("\n"), !snapshot && !kimi.available, data);
     },
   },
   {
     name: "codex_defaults",
     description:
-      "Show or change the provider, model and reasoning effort that planning, review and execution use by default. " +
-      "Without arguments it reports all three choices; with kind alone, that one. With kind and a provider, model and/or " +
-      "effort it saves the choice, checked against the model list of that provider. A null provider falls back to the plugin setting; " +
-      "a null model or effort lets the CLI pick. " +
-      "reset: true drops the saved choice, so the plugin settings rule again. The session panel saves its dropdowns " +
-      "here, and a saved choice survives sessions and beats the plugin settings.",
+      "Show or change what planning, review and execution run with. Each kind keeps a slot per provider — codex and " +
+      "kimi — with its own model and effort, plus one routing provider that a kind uses when the call names none. " +
+      "Without arguments everything is reported; with kind, the kind. Save a slot with kind + provider and a model " +
+      "and/or effort (checked against that provider's list; null lets the CLI pick); set the routing with " +
+      "default_provider. reset: true with provider drops that slot, without it the whole kind. The session panel " +
+      "saves its dropdowns here, and a saved choice survives sessions and beats the plugin settings.",
     inputSchema: {
       type: "object",
       properties: {
         kind: { type: "string", enum: KINDS, description: "Which task kind: plan, review or run." },
         provider: {
-          type: ["string", "null"],
-          enum: [...PROVIDERS, null],
-          description: 'Provider to save for this kind: "codex" or "kimi", or null to fall back to the plugin setting (codex).',
+          type: "string",
+          enum: PROVIDERS,
+          description: 'Whose slot to change: "codex" or "kimi". Required with model, effort and reset.',
         },
-        model: { type: ["string", "null"], description: "Model id to save for this kind, or null to let the CLI pick." },
+        model: { type: ["string", "null"], description: "Model id to save for this slot, or null to let the CLI pick." },
         effort: {
           type: ["string", "null"],
           enum: [...EFFORTS, null],
-          description: "Reasoning effort to save for this kind, or null to let the model pick. Kimi ignores it and takes the effort from its config.",
+          description: "Reasoning effort to save for this slot, or null to let the model pick. Kimi ignores it and takes the effort from its config.",
         },
-        reset: { type: "boolean", description: "Drop the saved choice of this kind." },
+        default_provider: {
+          type: "string",
+          enum: PROVIDERS,
+          description: 'The provider this kind runs with when the call names none: "codex" or "kimi".',
+        },
+        reset: { type: "boolean", description: "Drop a saved choice: with provider, that provider's slot; without, the whole kind." },
       },
       additionalProperties: false,
     },
@@ -1954,17 +1999,22 @@ let defaultsQueue = Promise.resolve();
 async function settleDefaults(args) {
   const kinds = args.kind === undefined ? KINDS : [choice(args, "kind", KINDS, { required: true })];
   const reset = boolean(args, "reset") ?? false;
-  const askedProvider =
-    args.provider === undefined ? undefined : args.provider === null ? null : choice(args, "provider", PROVIDERS, { required: true });
+  const askedProvider = choice(args, "provider", PROVIDERS);
   const askedModel = args.model === undefined ? undefined : args.model === null ? null : text(args, "model", { required: true });
   const askedEffort =
     args.effort === undefined ? undefined : args.effort === null ? null : choice(args, "effort", EFFORTS, { required: true });
-  if (reset && (askedProvider !== undefined || askedModel !== undefined || askedEffort !== undefined)) {
-    throw new ToolError('Use either "reset" or "provider"/"model"/"effort", not both.');
+  const askedRouting =
+    args.default_provider === undefined ? undefined : choice(args, "default_provider", PROVIDERS, { required: true });
+  if (reset && (askedModel !== undefined || askedEffort !== undefined || askedRouting !== undefined)) {
+    throw new ToolError('Use either "reset" or "model"/"effort"/"default_provider", not both; "provider" picks the slot reset drops.');
   }
-  const changing = reset || askedProvider !== undefined || askedModel !== undefined || askedEffort !== undefined;
+  const slotChanging = askedProvider !== undefined || askedModel !== undefined || askedEffort !== undefined;
+  const changing = reset || slotChanging || askedRouting !== undefined;
   if (changing && args.kind === undefined) {
     throw new ToolError('To change or reset a choice, name the "kind" it belongs to.');
+  }
+  if (slotChanging && askedProvider === undefined) {
+    throw new ToolError('Name the "provider" whose slot the model or effort belongs to: "codex" or "kimi".');
   }
 
   let warnings = [];
@@ -1972,82 +2022,93 @@ async function settleDefaults(args) {
     const kind = kinds[0];
     if (reset) {
       const without = storedChoices();
-      delete without[kind];
+      if (askedProvider) delete without[kind]?.[askedProvider];
+      else delete without[kind];
       saveStoredChoices(without);
     } else {
-      // The values must hold water before they are saved, the way settleChoice checks them before a job.
-      const saved = { ...storedChoices()[kind] };
-      if (askedProvider === null) delete saved.provider;
-      else if (askedProvider !== undefined) saved.provider = askedProvider;
-      const env = envDefaults(kind);
-      // The provider decides which list validates the model and the effort; the same chain as settleChoice resolves.
-      const provider = saved.provider ?? env.provider ?? "codex";
-      const { models } = await providerCatalog(provider);
-      const selectable = models?.filter((entry) => !entry.hidden) ?? null;
-      if (askedModel !== undefined) {
-        saved.model = askedModel;
+      if (askedRouting !== undefined) {
+        // The routing provider is what a kind runs with when the call names none.
+        const all = storedChoices();
+        all[kind] = { ...all[kind], provider: askedRouting };
+        saveStoredChoices(all);
       }
-      if (saved.model && selectable && !selectable.some((entry) => entry.id === saved.model)) {
-        throw new ToolError(
-          `The model "${saved.model}" is not available to ${PROVIDER_LABELS[provider]}. Choose one of: ${selectable.map((entry) => entry.id).join(", ")}.`,
-        );
-      }
-      const otherModelPattern = provider === "kimi" ? CODEX_MODEL_PATTERN : KIMI_MODEL_PATTERN;
-      if (!("model" in saved) && env.model && otherModelPattern.test(env.model)) {
-        saved.model = null;
-        warnings.push(`the plugin setting model "${env.model}" does not fit ${PROVIDER_LABELS[provider]}; the saved choice clears the model (the CLI picks)`);
-      }
-      if (askedEffort !== undefined) saved.effort = askedEffort;
-      if (saved.effort && selectable) {
-        const configured = provider === "kimi" ? await kimiDefaults() : await codexDefaults();
-        const resolved = "model" in saved ? saved.model : env.model;
-        const chosen = resolved ?? configured.model ?? models.find((entry) => entry.isDefault)?.id;
-        const entry = chosen ? selectable.find((item) => item.id === chosen) : null;
-        // The effort is checked against the model only where it is actually passed: Kimi takes it from its config.
-        if (entry && provider === "codex" && !entry.efforts.includes(saved.effort)) {
+      if (slotChanging) {
+        // The values must hold water before they are saved, the way settleChoice checks them before a job.
+        const provider = askedProvider;
+        const { models } = await providerCatalog(provider);
+        const selectable = models?.filter((entry) => !entry.hidden) ?? null;
+        const all = storedChoices();
+        const slot = { ...all[kind]?.[provider] };
+        if (askedModel !== undefined) slot.model = askedModel;
+        if (askedEffort !== undefined) slot.effort = askedEffort;
+        if (slot.model && selectable && !selectable.some((entry) => entry.id === slot.model)) {
           throw new ToolError(
-            `Model ${chosen} does not support the effort "${saved.effort}". Its efforts: ${entry.efforts.join(", ")}.`,
+            `The model "${slot.model}" is not available to ${PROVIDER_LABELS[provider]}. Choose one of: ${selectable.map((entry) => entry.id).join(", ")}.`,
           );
         }
-        if (provider === "kimi" && saved.effort) {
-          warnings.push(`Kimi has no effort flag, so the saved effort "${saved.effort}" is not passed to it`);
+        // A slot holds its own provider's models; a foreign id does not survive a save.
+        if (slot.model) {
+          if (provider === "codex" && KIMI_MODEL_PATTERN.test(slot.model)) {
+            throw new ToolError(
+              `The model "${slot.model}" is a Kimi Code model and does not fit provider "codex". Save a Codex model or reset the model.`,
+            );
+          }
+          if (provider === "kimi" && CODEX_MODEL_PATTERN.test(slot.model)) {
+            throw new ToolError(
+              `The model "${slot.model}" is a Codex model and does not fit provider "kimi". Save a Kimi model or reset the model.`,
+            );
+          }
         }
+        if (slot.effort && selectable) {
+          const configured = provider === "kimi" ? await kimiDefaults() : await codexDefaults();
+          const env = envDefaults(kind);
+          const chosen = slot.model ?? env.model ?? configured.model ?? models.find((entry) => entry.isDefault)?.id;
+          const entry = chosen ? selectable.find((item) => item.id === chosen) : null;
+          // The effort is checked against the model only where it is actually passed: Kimi takes it from its config.
+          if (entry && provider === "codex" && !entry.efforts.includes(slot.effort)) {
+            throw new ToolError(
+              `Model ${chosen} does not support the effort "${slot.effort}". Its efforts: ${entry.efforts.join(", ")}.`,
+            );
+          }
+          if (provider === "kimi" && slot.effort) {
+            warnings.push(`Kimi has no effort flag, so the saved effort "${slot.effort}" is not passed to it`);
+          }
+        }
+        if (!selectable && (slot.model || slot.effort)) {
+          warnings.push("the model list is unavailable, so the values are saved unchecked");
+        }
+        const entry = all[kind] ?? {};
+        entry[provider] = Object.keys(slot).length ? slot : undefined;
+        if (entry[provider] === undefined) delete entry[provider];
+        if (Object.keys(entry).length) all[kind] = entry;
+        else delete all[kind];
+        saveStoredChoices(all);
       }
-      // A saved model of one provider must not survive a switch of the provider.
-      if (saved.model) {
-        if (provider === "codex" && KIMI_MODEL_PATTERN.test(saved.model)) {
-          throw new ToolError(
-            `The saved model "${saved.model}" is a Kimi Code model and does not fit provider "codex". Save a Codex model or reset the model.`,
-          );
-        }
-        if (provider === "kimi" && CODEX_MODEL_PATTERN.test(saved.model)) {
-          throw new ToolError(
-            `The saved model "${saved.model}" is a Codex model and does not fit provider "kimi". Save a Kimi model or reset the model.`,
-          );
-        }
-      }
-      if (!selectable) warnings.push("the model list is unavailable, so the values are saved unchecked");
-      const all = storedChoices();
-      if (Object.keys(saved).length) all[kind] = saved;
-      else delete all[kind];
-      saveStoredChoices(all);
     }
   }
 
   const { models, error } = await currentCatalog();
-  const choices = await defaultChoices(models);
+  const { choices, routing } = await defaultChoices(models);
   const reported = choices.filter((item) => kinds.includes(item.kind));
   const lines = [];
   if (changing) {
-    lines.push(reset ? `Dropped the saved choice for ${KIND_LABELS[kinds[0]]}.` : `Saved the choice for ${KIND_LABELS[kinds[0]]}.`);
+    const target = askedRouting !== undefined && !slotChanging && !reset
+      ? `${KIND_LABELS[kinds[0]]} routing`
+      : reset
+        ? askedProvider
+          ? `the saved ${PROVIDER_LABELS[askedProvider]} choice for ${KIND_LABELS[kinds[0]]}`
+          : `the saved choice for ${KIND_LABELS[kinds[0]]}`
+        : `the ${PROVIDER_LABELS[askedProvider]} choice for ${KIND_LABELS[kinds[0]]}`;
+    lines.push(`${reset ? "Dropped" : askedRouting !== undefined && !slotChanging ? "Set" : "Saved"} ${target}.`);
     if (warnings.length) lines.push(`Warning: ${warnings.join("; ")}.`);
   }
-  lines.push(...describeDefaults(reported));
+  lines.push(...describeDefaults(reported, routing));
   if (!models && !changing) {
     lines.push(`The Codex model list is unavailable right now (${error}), so saved values were not checked against it.`);
   }
   return textResult(lines.join("\n"), false, {
     defaults: reported,
+    routing,
     models: models
       ? models
           .filter((entry) => !entry.hidden)
