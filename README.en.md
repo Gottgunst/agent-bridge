@@ -12,11 +12,11 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 - **Session panel** — ChatGPT and Kimi Code quotas, reset timers and live jobs. Stop a job, or expand and copy a finished result. When the job list is empty, click `/codex-plan`, `/codex-review`, `/codex-run`, `/kimi-plan`, `/kimi-review` or `/kimi-run` (or focus a command and press Enter or Space) to copy the command and see "Copied".
 - **Default providers and models** — for planning, review and execution, the panel shows separate Codex and Kimi rows, each with model and effort dropdowns, the source of the values and a reset for saved choices. Two buttons choose the provider for calls that omit `provider` and mark the active choice. Codex is the fallback when no provider is configured.
 - **Eight subagents** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` and their `kimi-*` twins run long work in the background and return a finished report; the reviewer checks every finding against the code.
-- **Quota-free summaries** — `codex_status`, `codex_usage`, `codex_defaults` and the panel read Codex through `app-server` and the Kimi Code plan through its API, and never spend plan windows. `codex_usage` shows the ChatGPT windows, then the windows, monthly caps and extra usage of the Kimi Code plan; the panel draws the Kimi quota under the ChatGPT one — also when the ChatGPT plan cannot be read — and names the reason when a quota is unavailable.
+- **Quota-free summaries** — `codex_status`, `codex_usage` and `codex_defaults` read Codex through `app-server` and never spend plan windows. `codex_usage` shows the ChatGPT windows, then reads the Kimi Code plan through its API — its windows, monthly caps and extra usage; the panel draws the Kimi quota under the ChatGPT one — also when the ChatGPT plan cannot be read — and names the reason when a quota is unavailable.
 
 ![The Agent Bridge panel in ZCode: plan quota, model defaults, session jobs](docs/screenshots/panel.png)
 
-*The panel next to a session in ZCode's dark theme.*
+*The panel as it was in 0.12. Since 0.13 every kind of work has a Kimi row of its own, the Kimi quota shows under the ChatGPT one, and the commands in the empty job list copy on click.*
 
 ## Install
 

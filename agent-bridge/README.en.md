@@ -125,7 +125,7 @@ Without arguments, `codex_defaults` shows all slots and routes. Pass only `kind`
 - `default_provider` sets the provider for calls that omit `provider`.
 - `reset: true` with `provider` drops that saved slot. Omit `provider` to reset both slots and the saved routing provider for that kind of work.
 
-Older flat `model` and `effort` values saved without a provider are read into the Codex slot. `codex_status` shows slots, routes, models and their efforts. The bridge checks an explicitly named model against its provider's list and Codex effort against the model's supported efforts. The message for an unsupported value names its source.
+A choice saved in the older flat shape — a provider with one `model` and `effort` — is read as its provider being the routing provider and the model going to that provider's slot; an effort saved for Kimi is dropped, because Kimi takes none from the bridge. `codex_status` shows slots, routes, models and their efforts. While the model list is available, the bridge checks an explicitly named model against its provider's list and Codex effort against the model's supported efforts, and the message for an unsupported value names its source. When Codex's `app-server` does not answer, the model is passed on as named and `codex_status` names the error.
 
 A choice saved in the panel applies from the next job; no session restart is needed. The server reads the plugin settings at startup: if you changed them, start a new task.
 
@@ -133,7 +133,7 @@ A choice saved in the panel applies from the next job; no session restart is nee
 
 Codex jobs consume quota in the five-hour and weekly ChatGPT plan windows. The `Plan usage` line shows window usage after the call and the previous value if it changed. `codex_usage` and the panel read the same data without spending quota. The daily token report lags behind, so today's tokens appear there later.
 
-After the ChatGPT windows, `codex_usage` reports the Kimi Code plan quota. The bridge reads the same `/usages` endpoint as the CLI's `/usage` command: the five-hour window, the weekly window when present, monthly caps (total and coding), and the extra-usage wallet balance.
+After the ChatGPT windows, `codex_usage` reports the Kimi Code plan quota. The bridge reads the same `/usages` endpoint as the CLI's `/usage` command: the five-hour window, the weekly window, the monthly caps (total and coding) and the extra-usage wallet. Whatever the plan does not report is left out — the weekly window on some plans, the wallet on plans without one.
 
 The Kimi access token lasts fifteen minutes. If it expires and a refresh token is stored, the bridge runs `kimi login` to renew it without opening a browser or spending quota. If the CLI has cleared both tokens after revocation, the bridge asks you to run `kimi login` manually and leaves the device-code flow to that manual login. If a renewal falls into that flow anyway, the bridge stops the process and the panel reports that the CLI opened the login page.
 
