@@ -22,7 +22,7 @@ The panel shows:
 
 - **CLI status** — whether Codex and Kimi Code are found, their versions, whether Codex is logged in and whether a Kimi login is stored.
 - **Codex quota and Kimi quota** — two blocks of the panel. “Codex quota” holds the five-hour and weekly windows with reset timers, rate-limit reset credits and token statistics; an exhausted limit is called out separately. “Kimi quota” sits below it and is shown even when the ChatGPT plan cannot be read or Codex CLI is not installed. If Kimi quota is unavailable, the panel gives the reason. Known reasons are localized in Russian and English.
-- **Default providers and models** — a separate block for planning, review and execution. Codex and Kimi buttons choose the provider for calls that omit `provider` and mark the active choice. Each block has two rows, Codex and Kimi, with their own model and effort dropdowns and a line showing the source of the values (the panel, plugin settings, Codex config or Kimi config). Changes save immediately, warnings flag unsupported values, and the reset button in a row drops the saved choice for that slot.
+- **Default providers and models** — a separate block for planning, review and execution. Codex and Kimi buttons choose the provider for calls that omit `provider` and mark the active choice. Each block has two rows, Codex and Kimi, with their own model and effort dropdowns. A line shows where the values come from (the panel, plugin settings, Codex config or Kimi config). Changes save immediately, warnings flag unsupported values, and the reset button in a row drops the saved choice for that slot.
 - **Session jobs** — status, elapsed time, command count and what the agent is doing right now. Kimi jobs carry a "Kimi" badge. Stop a job, or expand and copy a finished result. In an empty list, click `/codex-plan`, `/codex-review`, `/codex-run`, `/kimi-plan`, `/kimi-review` or `/kimi-run` (or focus a command and press Enter or Space) to copy it to the clipboard and see "Copied".
 
 While something is running, the panel reads the jobs every 2 seconds, otherwise less often; a hidden panel reads nothing. Theme, fonts and language follow ZCode (Russian or English). Only the jobs started in the same session are visible.
@@ -63,10 +63,10 @@ Plans are kept in the Codex history so you can return to them. Reviews run witho
 The second provider is Moonshot AI's [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) (binary `kimi`). Not to be confused with the archived Python package `kimi-cli`.
 
 - **Install and login:** `npm install -g @moonshot-ai/kimi-code`, then `kimi login` (a Kimi Code subscription; on Windows the CLI runs on top of Git Bash). A Moonshot platform key also works if it is set in `~/.kimi-code/config.toml`.
-- **Choosing Kimi** — the `provider: "kimi"` argument, the `kimi_plan`/`kimi_review`/`kimi_run` tools, or Kimi as the routing provider for that kind of work. Set a Kimi model (for example, `kimi-code/kimi-for-coding` or `kimi-code/k3.1-pro`) via `model` or save it in the Kimi slot.
+- **Choosing Kimi** — the `provider: "kimi"` argument, the `kimi_plan`/`kimi_review`/`kimi_run` tools, or Kimi as the routing provider for that kind of work. Set a Kimi model (for example, `kimi-code/kimi-for-coding` or `kimi-code/k3.1-pro`) via `model` or save it in the Kimi slot. The effort works the same way — via `effort` or saved in the Kimi slot; without one, Kimi takes the effort from the `[thinking]` section of its `~/.kimi-code/config.toml`. Only an effort the CLI declares for the model fits (`codex_status` lists them); a model with no declared efforts takes none.
+- **Kimi models** — the bridge takes the list from the CLI itself (`kimi provider list --json`): the same models under the same names as in the CLI's own picker, and a model the plan no longer offers leaves the list. The panel shows the name ("K3.1 Pro", "K2.8 Preview"), while `model` takes the alias (`kimi-code/k3.1-pro`), which `codex_status` and the option's tooltip name. A model missing from the CLI's list is refused; when the list cannot be read, the model passes unchecked and `codex_status` says so.
 - **Differences from Codex:**
   - no OS sandbox: for planning and review, "change nothing" holds as an instruction in the prompt — for a guaranteed read-only, use Codex;
-  - the reasoning effort comes only from `~/.kimi-code/config.toml` (the `[thinking]` section); the `effort` argument does not reach Kimi, and the bridge says so;
   - Kimi jobs have no `Plan usage` line. The Kimi Code plan quota is shown in `codex_usage` and in the panel;
   - the prompt is handed over as a file: the Windows command-line limit does not cap the size of a task.
 - **Parallel work:** the job registry is shared, two slots by default (`AGENT_BRIDGE_MAX_CONCURRENT`), so Codex and Kimi run at the same time; both are visible in `codex_job` and the panel.
@@ -117,7 +117,7 @@ They live in ZCode under **Settings → Plugins → Agent Bridge**. The plugin s
 | Model for execution | The model in the Codex slot for execution |
 | Effort for execution | The effort in the Codex slot for execution |
 
-When a call omits `provider`, the bridge uses the routing provider for that kind of work: the saved panel choice first, then the plugin setting, then Codex. The model and effort come from the selected provider's slot. The fields resolve individually: a saved panel value takes precedence, followed by the plugin setting for Codex and the provider's CLI config (`~/.codex/config.toml` or `~/.kimi-code/config.toml`), then the CLI's own choice. Explicit `provider`, `model` and `effort` arguments override defaults for one call. Kimi takes its effort only from `[thinking]` in its config.
+When a call omits `provider`, the bridge uses the routing provider for that kind of work: the saved panel choice first, then the plugin setting, then Codex. The model and effort come from the selected provider's slot. The fields resolve individually: a saved panel value takes precedence, followed by the plugin setting for Codex and the provider's CLI config (`~/.codex/config.toml` or `~/.kimi-code/config.toml`), then the CLI's own choice. Explicit `provider`, `model` and `effort` arguments override defaults for one call.
 
 Without arguments, `codex_defaults` shows all slots and routes. Pass only `kind` to see the slots for that kind of work. To make changes, pass `kind` (`plan`, `review` or `run`):
 
@@ -178,7 +178,7 @@ The panel is the `ui/panel.html` page, served by the bridge's server as an MCP r
 - The agents' findings are sometimes imprecise in the details: check them against the code before fixing.
 - In a directory without git, the `uncommitted`, `branch` and `commit` review scopes are unavailable: use `files`, and for execution `where: in-place`.
 - Codex cannot write to the shared `.git` directory from a linked worktree, which is why the bridge commits.
-- Kimi has no OS sandbox. The stream-json format and the model list may change in a newer Kimi Code CLI — on a mismatch a Kimi job returns an error, and the bridge keeps working for Codex.
+- Kimi has no OS sandbox. The stream-json format and the shape of the `provider list` answer may change in a newer Kimi Code CLI — on a mismatch a Kimi job returns an error, or the bridge is left without the model list (the model passes unchecked), and the bridge keeps working for Codex.
 - A subagent does not make the CLI the brain of ZCode: the ZCode model does the reasoning, and the CLI only carries out the task it is given, through the bridge.
 
 ## When the Windows sandbox refuses to write

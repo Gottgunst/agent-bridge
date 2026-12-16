@@ -3,6 +3,7 @@
 // CLI has no OS sandbox, and prompt mode runs with approvals decided for it.
 import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { debug, killTree } from "./codex.mjs";
@@ -132,47 +133,59 @@ export async function kimiStatus() {
   }
 }
 
-// The models of the Kimi Code subscription, as the documentation lists them. Platform-only ids such as
-// kimi-k2-thinking do not exist here; a mistyped alias silently falls back, so the bridge validates names.
-export const KIMI_CATALOG = [
-  {
-    id: "kimi-code/kimi-for-coding",
-    displayName: "Kimi for Coding",
-    description: "K2.8 Preview, the coding plan's flagship. Thinking on by default at max effort.",
-    hidden: false,
-    isDefault: false,
-    efforts: ["low", "high", "max"],
-  },
-  {
-    id: "kimi-code/kimi-for-coding-highspeed",
-    displayName: "Kimi for Coding Highspeed",
-    description: "The same K2.8 Preview, served faster for short tasks.",
-    hidden: false,
-    isDefault: false,
-    efforts: ["low", "high", "max"],
-  },
-  {
-    id: "kimi-code/k3.1-pro",
-    displayName: "K3.1 Pro",
-    description: "K3.1 Pro, one million tokens of context. Thinking cannot be turned off.",
-    hidden: false,
-    isDefault: false,
-    efforts: ["low", "high", "max"],
-  },
-  {
-    id: "kimi-code/k3.1-pro-highspeed",
-    displayName: "K3.1 Pro Highspeed",
-    description: "The same K3.1 Pro, served faster for short tasks.",
-    hidden: false,
-    isDefault: false,
-    efforts: ["low", "high", "max"],
-  },
-];
+/**
+ * The models the Kimi CLI offers: every alias `-m` takes, with the name the CLI shows in its picker. The CLI
+ * fetches the list from the plan's server and keeps it in its config.toml, so `provider list` reads that file
+ * and costs no quota; a model the plan no longer offers is gone from the answer. The call is made only when the
+ * config exists, because without one the command would create it. Throws when there is no list to read, which
+ * is also what a CLI too old for the `provider` command says.
+ */
+export async function kimiModelCatalog({ environment = process.env } = {}) {
+  const home = kimiHome(environment);
+  if (!(await isFile(path.join(home, "config.toml")))) {
+    throw new Error("Kimi Code has no config yet; run `kimi login` first");
+  }
+  const { stdout } = await probe(await resolveKimi({ environment }), ["provider", "list", "--json"]);
+  const table = listedModels(stdout);
+  const { model: defaultModel } = await kimiDefaults(environment);
+  return Object.entries(table)
+    .filter(([, entry]) => entry && typeof entry === "object")
+    .map(([alias, entry]) => {
+      // The name is taken the way the CLI's own picker takes it: displayName, else the model id, else the alias.
+      const displayName = [entry.displayName, entry.model].find((name) => typeof name === "string" && name) ?? alias;
+      const facts = [];
+      if (Number.isInteger(entry.maxContextSize) && entry.maxContextSize > 0) {
+        facts.push(`${entry.maxContextSize.toLocaleString("en-US")} tokens of context`);
+      }
+      return {
+        id: alias,
+        displayName,
+        description: facts.length ? `${facts.join("; ")}.` : "",
+        hidden: false,
+        isDefault: alias === defaultModel,
+        efforts: Array.isArray(entry.supportEfforts) ? entry.supportEfforts.filter((effort) => typeof effort === "string") : [],
+      };
+    });
+}
+
+/** Read the models table without exposing CLI output, which can include provider keys. */
+function listedModels(stdout) {
+  let answer;
+  try {
+    answer = JSON.parse(stdout);
+  } catch {
+    throw new Error("kimi provider list --json printed no JSON");
+  }
+  const table = answer?.models;
+  if (!table || typeof table !== "object" || Array.isArray(table)) {
+    throw new Error("kimi provider list --json named no models table");
+  }
+  return table;
+}
 
 /** The model and thinking effort set in the Kimi config, when they are set there at all. */
 export async function kimiDefaults(environment = process.env) {
-  const home = environment.HOME || environment.USERPROFILE;
-  const file = path.join(environment.KIMI_CODE_HOME || (home && path.join(home, ".kimi-code")), "config.toml");
+  const file = path.join(kimiHome(environment), "config.toml");
   try {
     const contents = await readFile(file, "utf8");
     const topLevel = contents.split(/^\s*\[/m)[0];
@@ -193,8 +206,7 @@ const PROVIDER_SECTION = 'providers."managed:kimi-code"';
 const OAUTH_SECTION = 'providers."managed:kimi-code".oauth';
 
 function kimiHome(environment) {
-  const home = environment.HOME || environment.USERPROFILE;
-  return environment.KIMI_CODE_HOME || (home && path.join(home, ".kimi-code"));
+  return environment.KIMI_CODE_HOME || path.join(homedir(), ".kimi-code");
 }
 
 /**
@@ -431,6 +443,24 @@ export function kimiArguments({ threadId, model }) {
     "-p",
     taskInstruction(taskFile),
   ];
+}
+
+// Kimi has no effort flag: the effort of one run is forced through the CLI's environment, for the kimi provider
+// alone. With the variable absent, the CLI takes the effort from the [thinking] section of its config.
+const KIMI_EFFORT_VARIABLE = "KIMI_MODEL_THINKING_EFFORT";
+
+/**
+ * The environment of one Kimi prompt run: the bridge's own, with the effort forced onto the CLI when one was
+ * chosen and the variable removed when none was. A value inherited from the bridge's surroundings — a shell
+ * profile, say — never speaks for the bridge.
+ */
+export function kimiEnvironment(effort, environment = process.env) {
+  const env = { ...environment };
+  // Windows tells variables apart without regard to the case of their names.
+  const sameName = (name) => (process.platform === "win32" ? name.toUpperCase() === KIMI_EFFORT_VARIABLE : name === KIMI_EFFORT_VARIABLE);
+  for (const name of Object.keys(env)) if (sameName(name)) delete env[name];
+  if (effort) env[KIMI_EFFORT_VARIABLE] = effort;
+  return env;
 }
 
 /** The directory a saved Kimi session works in, or null when the session is unknown. */

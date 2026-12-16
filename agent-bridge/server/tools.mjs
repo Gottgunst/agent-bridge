@@ -8,9 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { codexStatus, readLastMessage, resolveCodex, runCodex } from "./codex.mjs";
 import {
-  KIMI_CATALOG,
   kimiArguments,
   kimiDefaults,
+  kimiEnvironment,
+  kimiModelCatalog,
   kimiSessionDirectory,
   kimiStatus,
   kimiUsage,
@@ -36,7 +37,7 @@ const KIND_LABELS = { plan: "planning", review: "review", run: "execution" };
 const PROVIDERS = ["codex", "kimi"];
 const PROVIDER_LABELS = { codex: "Codex", kimi: "Kimi" };
 // Kimi Code model ids: the subscription aliases (kimi-code/…) and the bare platform-style names a user may
-// paste (kimi-k3.1-pro). A model that looks like this while the provider says codex is a caller's mistake.
+// paste (kimi-k3.1-pro). A prefix hints at the other provider only when the catalog does not list the id.
 const KIMI_MODEL_PATTERN = /^(kimi-code\/|kimi-|k3)/i;
 const CODEX_MODEL_PATTERN = /^(gpt-|codex-)/i;
 const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
@@ -221,37 +222,58 @@ function saveStoredChoices(choices) {
   writeFileSync(SETTINGS_FILE, `${JSON.stringify(choices, null, 2)}\n`);
 }
 
-let catalog = { at: 0, models: null, error: null };
+// One reading per provider, kept for CATALOG_TTL_MS: the Codex list comes from app-server, the Kimi list from
+// its CLI. A failure is remembered as long as a success, so a CLI that is down cannot slow down every call.
+const CATALOG_READERS = { codex: async () => modelCatalog(await resolveCodex()), kimi: kimiModelCatalog };
+const catalogs = { codex: { at: 0, models: null, error: null }, kimi: { at: 0, models: null, error: null } };
 
-async function currentCatalog() {
-  if (Date.now() - catalog.at < CATALOG_TTL_MS) return catalog;
-  const fetched = { at: Date.now(), models: null, error: null };
-  try {
-    fetched.models = await modelCatalog(await resolveCodex());
-  } catch (error) {
-    // A failure is remembered as long as a success, so a broken app-server cannot slow down every call.
-    fetched.error = error.message;
-  }
-  catalog = fetched;
-  return catalog;
+/**
+ * The model list a provider validates names against. Its models are null when the list could not be read,
+ * and its error then says why.
+ */
+function providerCatalog(provider) {
+  const cached = catalogs[provider];
+  if (cached.pending) return cached.pending;
+  if (Date.now() - cached.at < CATALOG_TTL_MS) return Promise.resolve(cached);
+  cached.pending = (async () => {
+    let models = null;
+    let error = null;
+    try {
+      models = await CATALOG_READERS[provider]();
+    } catch (failure) {
+      error = failure.message;
+    }
+    const reading = { at: Date.now(), models, error };
+    catalogs[provider] = reading;
+    return reading;
+  })();
+  return cached.pending;
 }
 
-// The Kimi list is static, so it never fails and never needs a cache; the shape matches the Codex catalog.
-const kimiCatalog = () => ({ models: KIMI_CATALOG, error: null });
-
-/** The model list a provider validates names against. */
-async function providerCatalog(provider) {
-  if (provider === "kimi") return kimiCatalog();
-  return currentCatalog();
+/** The readings of both providers, for the calls that report every slot. */
+async function bothCatalogs() {
+  const [codex, kimi] = await Promise.all([providerCatalog("codex"), providerCatalog("kimi")]);
+  return { codex, kimi };
 }
+
+// How the refusal of an unavailable model ends: with the list to choose from, or with why the list is empty.
+const chooseFrom = (provider, selectable) => {
+  const ids = selectable.map((entry) => entry.id).join(", ");
+  return ids ? ` Choose one of: ${ids}.` : ` The ${PROVIDER_LABELS[provider]} CLI lists no model; codex_status says why.`;
+};
+
+// How the refusal of an unsupported effort ends: with the model's efforts, or with the fact that it declares none.
+const effortsOf = (entry) =>
+  entry.efforts.length ? ` Its efforts: ${entry.efforts.join(", ")}.` : " Its CLI declares no efforts for it, so none can be passed.";
 
 /**
  * The provider, model and effort a job runs with: the call's arguments, else the provider's own slot of the
  * kind (panel choice, then the plugin settings for codex), else the CLI's own choice. A model that belongs
- * to the other provider is refused with a hint, and so is an effort the model does not support: Codex
- * accepts one without a word, and a mistyped Kimi alias would silently fall back to another model.
+ * to the other provider is refused with a hint, and so is an effort the model does not support: neither CLI
+ * checks one it is given, and a mistyped Kimi alias would silently fall back to another model. For Kimi the
+ * effort travels in `environment`, the child's environment of the one run, instead of on the command line.
  */
-async function settleChoice(kind, args) {
+async function settleChoice(kind, args, threadId) {
   const defaults = defaultsFor(kind);
   const askedProvider = choice(args, "provider", PROVIDERS);
   const askedModel = text(args, "model");
@@ -261,6 +283,7 @@ async function settleChoice(kind, args) {
   // A foreign default model is dropped below, so the model stays mutable.
   let model = askedModel ?? slot.model.value;
   const effort = askedEffort ?? slot.effort.value;
+  const environment = provider === "kimi" ? kimiEnvironment(effort) : undefined;
   // Names the place the user has to fix when a value turns out to be unusable.
   const blamed = (field, asked) => {
     if (asked !== undefined) return `Argument "${field}"`;
@@ -269,7 +292,7 @@ async function settleChoice(kind, args) {
     }
     return `The plugin setting "${SETTING_TITLES[kind + field]}"`;
   };
-  if (!model && !effort) return { provider, model, effort, notes: [] };
+  if (!model && !effort) return { provider, model, effort, notes: [], environment };
 
   if (effort && !EFFORTS.includes(effort)) {
     throw new ToolError(
@@ -277,56 +300,64 @@ async function settleChoice(kind, args) {
     );
   }
   const notes = [];
-  // A slot holds its own provider's models; a foreign id in it (a hand-edited file, mostly) is dropped with
-  // a note. An explicitly named foreign model stays a refusal — that is the caller's mistake.
-  if (!askedModel && model && provider === "codex" && KIMI_MODEL_PATTERN.test(model)) {
-    notes.push(`The saved model "${model}" belongs to Kimi and is ignored for Codex; Codex picks its own.`);
-    model = null;
-  } else if (!askedModel && model && provider === "kimi" && CODEX_MODEL_PATTERN.test(model)) {
-    notes.push(`The saved model "${model}" belongs to Codex and is ignored for Kimi; Kimi picks its own.`);
-    model = null;
-  } else if (provider === "codex" && askedModel && KIMI_MODEL_PATTERN.test(askedModel)) {
-    throw new ToolError(
-      `${blamed("Model", askedModel)} names "${model}", which is a Kimi Code model. ` +
-        `Pass provider "kimi", or call kimi_plan, kimi_review or kimi_run.`,
+  // A Kimi follow-up that names no model resumes on the model of its session, which the bridge cannot read:
+  // its effort goes unchecked, and no catalog is needed for that.
+  if (provider === "kimi" && threadId && !model && effort) {
+    notes.push(
+      `The effort "${effort}" is passed to Kimi unchecked: ` +
+        "the follow-up runs on the model of its session, which the bridge cannot read.",
     );
-  } else if (provider === "kimi" && askedModel && CODEX_MODEL_PATTERN.test(askedModel)) {
-    throw new ToolError(
-      `${blamed("Model", askedModel)} names "${model}", which is a Codex model. ` +
-        `Pass provider "codex", or call codex_plan, codex_review or codex_run.`,
-    );
+    return { provider, model, effort, notes, environment };
   }
   const { models } = await providerCatalog(provider);
+  // A slot holds its own provider's models. Without a list, a foreign-looking saved id (a hand-edited file,
+  // mostly) is dropped with a note; with one, an id the list does not know is refused whatever it looks like.
+  // An explicitly named foreign model stays a refusal either way — that is the caller's mistake.
+  if (model && !models?.some((entry) => entry.id === model)) {
+    if (!askedModel && !models && provider === "codex" && KIMI_MODEL_PATTERN.test(model)) {
+      notes.push(`The saved model "${model}" belongs to Kimi and is ignored for Codex; Codex picks its own.`);
+      model = null;
+    } else if (!askedModel && !models && provider === "kimi" && CODEX_MODEL_PATTERN.test(model)) {
+      notes.push(`The saved model "${model}" belongs to Codex and is ignored for Kimi; Kimi picks its own.`);
+      model = null;
+    } else if (askedModel && provider === "codex" && KIMI_MODEL_PATTERN.test(model)) {
+      throw new ToolError(
+        `${blamed("Model", askedModel)} names "${model}", which is a Kimi Code model. ` +
+          `Pass provider "kimi", or call kimi_plan, kimi_review or kimi_run.`,
+      );
+    } else if (askedModel && provider === "kimi" && CODEX_MODEL_PATTERN.test(model)) {
+      throw new ToolError(
+        `${blamed("Model", askedModel)} names "${model}", which is a Codex model. ` +
+          `Pass provider "codex", or call codex_plan, codex_review or codex_run.`,
+      );
+    }
+  }
   if (models) {
     const selectable = models.filter((entry) => !entry.hidden);
     if (model && !selectable.some((entry) => entry.id === model)) {
-      const ids = selectable.map((entry) => entry.id).join(", ");
       throw new ToolError(
-        `${blamed("Model", askedModel)} has the model "${model}", which is not available to ${PROVIDER_LABELS[provider]}. Choose one of: ${ids}.`,
+        `${blamed("Model", askedModel)} has the model "${model}", which is not available to ${PROVIDER_LABELS[provider]}.` +
+          chooseFrom(provider, selectable),
       );
     }
     const configured = provider === "kimi" ? await kimiDefaults() : await codexDefaults();
-    const chosen = model ?? configured.model ?? models.find((entry) => entry.isDefault)?.id;
+    // The Codex catalog names the CLI's default model. For Kimi the catalog's mark is the bridge's own copy of
+    // an earlier config read, so there the config alone can name the model a job falls back to.
+    const chosen = model ?? configured.model ?? (provider === "codex" ? models.find((entry) => entry.isDefault)?.id : null);
     const entry = selectable.find((item) => item.id === chosen);
-    // The effort is checked against the model only where it is actually passed: Kimi takes it from its config.
-    if (effort && provider === "codex" && entry && !entry.efforts.includes(effort)) {
+    if (effort && entry && !entry.efforts.includes(effort)) {
       throw new ToolError(
-        `${blamed("Effort", askedEffort)} has the effort "${effort}", which model ${chosen} does not support. Its efforts: ${entry.efforts.join(", ")}.`,
+        `${blamed("Effort", askedEffort)} has the effort "${effort}", which model ${chosen} does not support.${effortsOf(entry)}`,
       );
     }
   }
-  // Kimi takes the effort from the [thinking] section of its config; the CLI has no effort flag to pass.
-  if (provider === "kimi" && effort) {
-    notes.push(
-      `Kimi has no effort flag: the effort stays what ~/.kimi-code/config.toml sets in [thinking], not "${effort}".`,
-    );
-  }
-  return { provider, model, effort, notes };
+  return { provider, model, effort, notes, environment };
 }
 
 // What every slot of every kind runs with when a call names nothing: null means the CLI decides by itself.
-// Six flat entries, one per kind and provider, plus the routing provider each kind would use.
-async function defaultChoices(models) {
+// Six flat entries, one per kind and provider, plus the routing provider each kind would use. Each provider's
+// reading of its model list is what its saved values are checked against.
+async function defaultChoices(readings) {
   const configured = { codex: await codexDefaults(), kimi: await kimiDefaults() };
   const choices = [];
   const routing = {};
@@ -336,7 +367,7 @@ async function defaultChoices(models) {
     for (const provider of PROVIDERS) {
       const slot = defaults[provider];
       const configOf = configured[provider];
-      const catalogOf = provider === "kimi" ? { models: KIMI_CATALOG } : { models };
+      const catalogOf = readings[provider];
       const configName = provider === "kimi" ? "Kimi config" : "Codex config";
       // A panel choice is authoritative even when it is null: the null pins "let the CLI pick". An empty
       // plugin setting still falls through to the CLI config.
@@ -347,16 +378,19 @@ async function defaultChoices(models) {
       };
       const model = resolve("model", configOf.model);
       const effort = resolve("effort", configOf.effort);
-      const entry = catalogOf.models?.find((item) => item.id === model.value && !item.hidden) ?? null;
+      // The model a job of this slot runs with when the choice leaves it to the CLI: the one its config names,
+      // else the default the Codex catalog marks. An effort is checked against it, as settleChoice checks it.
+      const cliModel = configOf.model ?? (provider === "codex" ? catalogOf.models?.find((item) => item.isDefault)?.id : null);
+      const effectiveModel = model.value ?? cliModel ?? null;
+      const entry = catalogOf.models?.find((item) => item.id === effectiveModel && !item.hidden) ?? null;
       const warnings = [];
       if (model.value && catalogOf.models && !entry) {
         warnings.push(`this model is not available to ${PROVIDER_LABELS[provider]}`);
       }
-      if (effort.value && provider === "codex" && entry && !entry.efforts.includes(effort.value)) {
-        warnings.push(`model ${model.value} does not support this effort`);
-      }
-      if (provider === "kimi" && effort.value) {
-        warnings.push("Kimi has no effort flag; the effort comes from its config [thinking]");
+      // An effort the bridge was given is checked against the model for both providers. The one the Kimi config
+      // names reaches no run, so it is left to the CLI, which knows its models.
+      if (effort.value && (provider === "codex" || effort.source !== configName) && entry && !entry.efforts.includes(effort.value)) {
+        warnings.push(`model ${effectiveModel} does not support this effort`);
       }
       choices.push({
         kind,
@@ -365,11 +399,13 @@ async function defaultChoices(models) {
         effort: effort.value,
         modelSource: model.source,
         effortSource: effort.source,
+        // Null only when no catalog is there to name the CLI's default.
+        effectiveModel,
         warnings,
       });
     }
   }
-  return { choices, routing };
+  return { choices, routing, kimiDefaultModel: configured.kimi.model };
 }
 
 // The same choices as the lines codex_status prints, with unusable settings pointed out. The routing line
@@ -759,6 +795,8 @@ async function perform(job, launch, outputFile, scratch) {
     argv,
     input,
     timeoutMs: job.timeoutMs,
+    // The environment of one run when it has one of its own: Kimi's carries the effort the bridge chose.
+    env: job.spec.environment,
     onEvent: job.provider === "codex" ? (event) => observe(job, event) : undefined,
     onLine: job.provider === "kimi" ? (event) => observeKimi(job, event) : undefined,
   });
@@ -1210,7 +1248,7 @@ const effortSchema = {
   enum: EFFORTS,
   description:
     "Reasoning effort for this call. It has to be one of the efforts the chosen model supports (codex_status lists them). " +
-    "Omit it to use the plugin setting, or else the CLI config. Kimi has no effort flag: its effort stays the one in its config.",
+    "Omit it to use the effort saved in the provider's panel slot, then the plugin setting (Codex only), then the CLI config.",
 };
 const modelSchema = {
   type: "string",
@@ -1237,12 +1275,13 @@ async function startPlan(args, context) {
   const cwd = await directory(args);
   const objective = text(args, "objective", { required: true });
   const threadId = text(args, "thread_id");
-  const { provider, model, effort, notes } = await settleChoice("plan", args);
+  const { provider, model, effort, notes, environment } = await settleChoice("plan", args, threadId);
   const job = startJob({
     kind: "plan",
     provider,
     model,
     notes,
+    environment,
     title: threadId ? `follow-up: ${objective}` : objective,
     cwd,
     input: planPrompt({
@@ -1263,7 +1302,7 @@ async function startPlan(args, context) {
 async function startReview(args, context) {
   const cwd = await directory(args);
   const scope = choice(args, "scope", SCOPES, { required: true });
-  const { provider, model, effort, notes } = await settleChoice("review", args);
+  const { provider, model, effort, notes, environment } = await settleChoice("review", args);
   const review = {
     criteria: text(args, "criteria"),
     focus: text(args, "focus"),
@@ -1311,7 +1350,7 @@ async function startReview(args, context) {
     }
     title = scope === "branch" ? `branch against ${base}` : scope === "commit" ? `commit ${commit}` : scope;
   }
-  const job = startJob({ kind: "review", provider, model, notes, title, cwd, input, arguments: arguments_ });
+  const job = startJob({ kind: "review", provider, model, notes, environment, title, cwd, input, arguments: arguments_ });
   return finishCall(job, args, context);
 }
 
@@ -1319,7 +1358,7 @@ async function startRun(args, context) {
   const cwd = await directory(args);
   const objective = text(args, "objective", { required: true });
   const threadId = text(args, "thread_id");
-  const { provider, model, effort, notes } = await settleChoice("run", args);
+  const { provider, model, effort, notes, environment } = await settleChoice("run", args, threadId);
   const allowNetwork = boolean(args, "allow_network") ?? false;
   const askedCommit = boolean(args, "commit");
   const where = choice(args, "where", ["worktree", "in-place"]);
@@ -1368,6 +1407,7 @@ async function startRun(args, context) {
     provider,
     model,
     notes,
+    environment,
     objective,
     title,
     cwd,
@@ -1396,9 +1436,11 @@ const TOOLS = [
     annotations: { title: "Check the CLIs and list models", readOnlyHint: true },
     async run() {
       const status = await codexStatus();
-      const kimi = await kimiStatus();
-      const { models, error } = await currentCatalog();
-      const { choices, routing } = await defaultChoices(models);
+      // The Kimi status and the Kimi model list each start the CLI once, so they are read side by side.
+      const [kimi, readings] = await Promise.all([kimiStatus(), bothCatalogs()]);
+      const { models, error } = readings.codex;
+      const kimiReading = readings.kimi;
+      const { choices, routing, kimiDefaultModel } = await defaultChoices(readings);
       const lines = [];
       if (status.found) {
         lines.push(
@@ -1419,7 +1461,7 @@ const TOOLS = [
             ? "Logged in: a Kimi Code login is stored; the CLI renews its access token."
             : "Not logged in. Run `kimi login` in a terminal, then call this again.",
           "Kimi runs without the Codex OS sandbox: for planning and review, read-only holds as an instruction in the prompt.",
-          "Kimi takes the reasoning effort from the [thinking] section of ~/.kimi-code/config.toml; the bridge cannot pass one.",
+          "An effort named in a call or saved in the panel reaches Kimi for that job; without one, Kimi takes the effort from the [thinking] section of ~/.kimi-code/config.toml.",
         );
       } else {
         lines.push(`Kimi Code CLI: ${kimi.message}`);
@@ -1449,9 +1491,20 @@ const TOOLS = [
           `The Codex model list is unavailable right now (${error}), so a "model" argument is passed to Codex unchecked.`,
         );
       }
-      lines.push("", "Models of Kimi Code for the \"model\" argument (efforts low, high, max):");
-      for (const entry of KIMI_CATALOG) {
-        lines.push(`- ${entry.id} — ${entry.description}`);
+      // The alias is what a call names; the name after it is what the Kimi CLI shows in its picker.
+      lines.push("", 'Models of Kimi Code for the "model" argument, as its CLI lists them:');
+      if (kimiReading.models?.length) {
+        for (const entry of kimiReading.models) {
+          const efforts = entry.efforts.length ? ` Efforts: ${entry.efforts.join(", ")}.` : "";
+          const mark = entry.id === kimiDefaultModel ? " (Kimi default)" : "";
+          lines.push(`- ${entry.id} — ${entry.displayName}${mark}. ${entry.description}${efforts}`);
+        }
+      } else if (kimiReading.models) {
+        lines.push("The Kimi CLI lists no model; run `kimi login`, then call this again.");
+      } else if (kimi.found) {
+        lines.push(
+          `The Kimi model list is unavailable right now (${kimiReading.error}), so a "model" argument is passed to Kimi unchecked.`,
+        );
       }
       const codexModels = models
         ? models
@@ -1487,14 +1540,14 @@ const TOOLS = [
             source: kimi.source ?? null,
             login: kimi.found ? kimi.login : null,
             error: kimi.error ?? null,
-            models: kimi.found
-              ? KIMI_CATALOG.map((entry) => ({
-                  id: entry.id,
-                  description: entry.description,
-                  isDefault: entry.isDefault,
-                  efforts: entry.efforts,
-                }))
-              : null,
+            models: kimiReading.models?.map((entry) => ({
+              id: entry.id,
+              displayName: entry.displayName,
+              description: entry.description,
+              isDefault: entry.id === kimiDefaultModel,
+              efforts: entry.efforts,
+            })) ?? null,
+            catalogError: kimiReading.error ?? null,
           },
         },
         defaults: choices,
@@ -1612,7 +1665,9 @@ const TOOLS = [
         effort: {
           type: ["string", "null"],
           enum: [...EFFORTS, null],
-          description: "Reasoning effort to save for this slot, or null to let the model pick. Kimi ignores it and takes the effort from its config.",
+          description:
+            "Reasoning effort to save for this slot and pass to its provider (Codex or Kimi). " +
+            "Use one of the model's supported efforts, or null to let the model pick.",
         },
         default_provider: {
           type: "string",
@@ -2049,13 +2104,14 @@ async function settleDefaults(args) {
         const slot = { ...entry[provider] };
         if (askedModel !== undefined) slot.model = askedModel;
         if (askedEffort !== undefined) slot.effort = askedEffort;
-        if (slot.model && selectable && !selectable.some((entry) => entry.id === slot.model)) {
+        const listed = models?.find((item) => item.id === slot.model);
+        if (slot.model && selectable && (!listed || listed.hidden)) {
           throw new ToolError(
-            `The model "${slot.model}" is not available to ${PROVIDER_LABELS[provider]}. Choose one of: ${selectable.map((entry) => entry.id).join(", ")}.`,
+            `The model "${slot.model}" is not available to ${PROVIDER_LABELS[provider]}.` + chooseFrom(provider, selectable),
           );
         }
-        // A slot holds its own provider's models; a foreign id does not survive a save.
-        if (slot.model) {
+        // When the catalog cannot confirm an id, its prefix can still reveal a model from the other provider.
+        if (slot.model && !listed) {
           if (provider === "codex" && KIMI_MODEL_PATTERN.test(slot.model)) {
             throw new ToolError(
               `The model "${slot.model}" is a Kimi Code model and does not fit provider "codex". Save a Codex model or reset the model.`,
@@ -2069,17 +2125,14 @@ async function settleDefaults(args) {
         }
         if (slot.effort && selectable) {
           const configured = provider === "kimi" ? await kimiDefaults() : await codexDefaults();
-          const env = envDefaults(kind);
-          const chosen = slot.model ?? env.model ?? configured.model ?? models.find((entry) => entry.isDefault)?.id;
+          const pluginModel = provider === "codex" ? envDefaults(kind).model : null;
+          // The Codex catalog names the CLI's default model; for Kimi the config alone can, as in settleChoice.
+          const chosen =
+            slot.model ?? pluginModel ?? configured.model ?? (provider === "codex" ? models.find((entry) => entry.isDefault)?.id : null);
           const entry = chosen ? selectable.find((item) => item.id === chosen) : null;
-          // The effort is checked against the model only where it is actually passed: Kimi takes it from its config.
-          if (entry && provider === "codex" && !entry.efforts.includes(slot.effort)) {
-            throw new ToolError(
-              `Model ${chosen} does not support the effort "${slot.effort}". Its efforts: ${entry.efforts.join(", ")}.`,
-            );
-          }
-          if (provider === "kimi" && slot.effort) {
-            warnings.push(`Kimi has no effort flag, so the saved effort "${slot.effort}" is not passed to it`);
+          // Both providers run with the saved effort, so it has to be one the model supports.
+          if (entry && !entry.efforts.includes(slot.effort)) {
+            throw new ToolError(`Model ${chosen} does not support the effort "${slot.effort}".${effortsOf(entry)}`);
           }
         }
         if (!selectable && (slot.model || slot.effort)) {
@@ -2095,8 +2148,8 @@ async function settleDefaults(args) {
     saveStoredChoices(all);
   }
 
-  const { models, error } = await currentCatalog();
-  const { choices, routing } = await defaultChoices(models);
+  const readings = await bothCatalogs();
+  const { choices, routing } = await defaultChoices(readings);
   const reported = choices.filter((item) => kinds.includes(item.kind));
   const lines = [];
   if (changing) {
@@ -2111,6 +2164,7 @@ async function settleDefaults(args) {
     if (warnings.length) lines.push(`Warning: ${warnings.join("; ")}.`);
   }
   lines.push(...describeDefaults(reported, routing));
+  const { models, error } = readings.codex;
   if (!models && !changing) {
     lines.push(`The Codex model list is unavailable right now (${error}), so saved values were not checked against it.`);
   }

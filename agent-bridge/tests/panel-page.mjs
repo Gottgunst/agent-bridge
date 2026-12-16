@@ -231,7 +231,7 @@ try {
   const routeOf = (kind, provider) =>
     byId(opened, "defaults").querySelector(`button[data-act="route"][data-kind="${kind}"][data-provider="${provider}"]`);
   check(
-    "two slot rows with two dropdowns for every kind",
+    "two slot rows for every kind, each with a model list and an effort list",
     byId(opened, "defaults").querySelectorAll(".kind-block").length === 3 &&
       rows.length === 6 &&
       byId(opened, "defaults").querySelectorAll("select").length === 12,
@@ -247,7 +247,22 @@ try {
   check(
     "each row lists its own provider's models",
     valuesOf(selectOf("plan", "codex", "model")) === ",gpt-6.3-astra,gpt-6.2-sol,gpt-6-luna" &&
-      valuesOf(selectOf("plan", "kimi", "model")).includes("kimi-code/kimi-for-coding,kimi-code/kimi-for-coding-highspeed,kimi-code/k3.1-pro,kimi-code/k3.1-pro-highspeed"),
+      valuesOf(selectOf("plan", "kimi", "model")).includes(
+        "kimi-code/kimi-for-coding,kimi-code/kimi-for-coding-highspeed,kimi-code/k3,kimi-code/k3-256k,kimi-code/k3.1-pro,kimi-code/k3.1-pro-highspeed",
+      ),
+  );
+  // The Kimi CLI names its models in its picker: the panel shows those names and keeps the alias for the tooltip.
+  const labelsOf = (select) => [...select.options].filter((option) => option.value).map((option) => option.textContent);
+  const kimiSelect = selectOf("plan", "kimi", "model");
+  check(
+    "the kimi models carry the names the CLI shows, not their aliases",
+    labelsOf(kimiSelect).join(",") ===
+      "K2.8 Preview,K2.7 Code Highspeed,K3 (Retiring Dec 18),K3-256k (Retiring Dec 18)," +
+        "K3.1 Pro,K3.1 Pro Highspeed 2x Usage Cost,Stand model" &&
+      [...kimiSelect.options].find((option) => option.value === "kimi-code/kimi-for-coding").title ===
+        "kimi-code/kimi-for-coding — 1,048,576 tokens of context." &&
+      !/kimi-code\//.test(text(byId(opened, "defaults"))),
+    `${labelsOf(kimiSelect).join(",")} | ${[...kimiSelect.options].map((option) => option.title).join(" | ")}`,
   );
   check("efforts follow the chosen model", valuesOf(selectOf("plan", "codex", "effort")) === ",low,medium,high,xhigh,max", valuesOf(selectOf("plan", "codex", "effort")));
   check(
@@ -255,7 +270,12 @@ try {
     /ultra/.test(valuesOf(selectOf("run", "codex", "effort"))) && /does not support this effort/.test(text(byId(opened, "defaults"))),
     text(byId(opened, "defaults")),
   );
-  check("the sources are named per row", /модель и усилие — из конфига Codex/.test(text(rows[0])) && /из конфига Kimi/.test(text(rows[1])), `${text(rows[0])} | ${text(rows[1])}`);
+  check(
+    "the sources are named per row",
+    /модель и усилие — из конфига Codex/.test(text(rows[0])) && /модель и усилие — из конфига Kimi/.test(text(rows[1])) &&
+      valuesOf(selectOf("plan", "kimi", "effort")) === ",low,high,max",
+    `${text(rows[0])} | ${text(rows[1])}`,
+  );
   check("no reset while nothing is saved", !byId(opened, "defaults").querySelector('button[data-act="reset"]'));
   check(
     "the hint explains saving and resetting",
@@ -489,6 +509,56 @@ try {
       /Месяц \(всего\): 40%/.test(kimiText) && /Месяц \(кодинг\): 22%/.test(kimiText) && /Дополнительный объём: 12/.test(kimiText),
     `${withoutPlan.slice(0, 80)} | ${kimiText.slice(-240)}`,
   );
+
+  // A Kimi effort saved elsewhere sits in its list with the panel as its source and offers a reset: it reaches
+  // the job, so it is worth undoing.
+  const savedKimi = openPage(client);
+  pages.push(savedKimi);
+  await waitFor(() => loaded(savedKimi), "the readings of the page with a saved kimi effort");
+  const kimiRow = () => byId(savedKimi, "defaults").querySelector('.choice[data-kind="review"][data-provider="kimi"]');
+  const kimiEffortOf = () => kimiRow().querySelector('select[data-field="effort"]');
+  await call("codex_defaults", { kind: "review", provider: "kimi", model: "kimi-code/k3.1-pro", effort: "low" });
+  click(byId(savedKimi, "refresh"));
+  await waitFor(() => kimiRow().querySelector('button[data-act="reset"]'), "the reset of the kimi row with a saved effort");
+  check(
+    "a saved kimi effort sits in its list, with the panel as its source and a reset",
+    kimiEffortOf().value === "low" && [...kimiEffortOf().options].map((option) => option.value).join(",") === ",low,high,max" &&
+      /модель и усилие — из панели моста/.test(text(kimiRow())),
+    text(kimiRow()),
+  );
+  click(kimiRow().querySelector('button[data-act="reset"]'));
+  await waitFor(() => !kimiRow().querySelector('button[data-act="reset"]'), "the kimi row after its reset");
+  check(
+    "the reset hands the kimi effort back to the Kimi config",
+    kimiEffortOf().value === "high" && /модель и усилие — из конфига Kimi/.test(text(kimiRow())),
+    text(kimiRow()),
+  );
+  const kimiModelOf = () => kimiRow().querySelector('select[data-field="model"]');
+  kimiModelOf().value = "";
+  kimiModelOf().dispatchEvent({ type: "change" });
+  await waitFor(() => kimiRow().querySelector('button[data-act="reset"]'), "the row with the CLI default model selected");
+  check(
+    "the CLI default model selection offers that model's efforts",
+    kimiModelOf().value === "" && valuesOf(kimiEffortOf()) === ",low,high,max",
+    text(kimiRow()),
+  );
+  click(kimiRow().querySelector('button[data-act="reset"]'));
+  await waitFor(() => !kimiRow().querySelector('button[data-act="reset"]'), "the kimi row after resetting the CLI model selection");
+  // The model left to the CLI is the one its config names: the Codex config says gpt-6.2-sol while the catalog
+  // marks gpt-6.3-astra, and the list holds the efforts of the first.
+  const codexReviewRow = () => byId(savedKimi, "defaults").querySelector('.choice[data-kind="review"][data-provider="codex"]');
+  await call("codex_defaults", { kind: "review", provider: "codex", reset: true });
+  await call("codex_defaults", { kind: "review", provider: "codex", model: null });
+  click(byId(savedKimi, "refresh"));
+  await waitFor(() => codexReviewRow().querySelector('button[data-act="reset"]'), "the codex row with the CLI default model selected");
+  check(
+    "the efforts of a CLI default model are those of the model the Codex config names",
+    codexReviewRow().querySelector('select[data-field="model"]').value === "" &&
+      valuesOf(codexReviewRow().querySelector('select[data-field="effort"]')) === ",low,medium,high,xhigh,max",
+    text(codexReviewRow()),
+  );
+  click(codexReviewRow().querySelector('button[data-act="reset"]'));
+  await waitFor(() => !codexReviewRow().querySelector('button[data-act="reset"]'), "the codex row after resetting the CLI model selection");
 
   const trouble = openPage(client, { failing: "codex_usage" });
   pages.push(trouble);

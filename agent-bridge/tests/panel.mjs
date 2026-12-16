@@ -34,10 +34,11 @@ const call = (name, arguments_) => client.call(name, arguments_);
 let second = null;
 // The third bridge, with two job slots, for the two providers running side by side.
 let duo = null;
+const extraBridges = [];
 
 // The server stops its jobs on the way out; only then can its files go.
 async function finish(code) {
-  for (const closing of [client, second, duo].filter(Boolean)) {
+  for (const closing of [client, second, duo, ...extraBridges].filter(Boolean)) {
     closing.close();
     await closing.exited;
   }
@@ -83,7 +84,44 @@ try {
   const status = await call("codex_status");
   check("status is no error", !status.isError, status.text.slice(0, 200));
   check("status carries data", status.data?.found === true && status.data.loggedIn === true && typeof status.data.version === "string");
-  check("kimi is reported too", status.data?.providers?.kimi?.found === true && status.data.providers.kimi.models?.length === 4);
+  check("kimi is reported too", status.data?.providers?.kimi?.found === true && status.data.providers.kimi.catalogError === null);
+  // The list is whatever the CLI printed in `provider list`, with the names of its own picker.
+  const kimiModels = status.data?.providers?.kimi?.models ?? [];
+  const kimiModel = (id) => kimiModels.find((model) => model.id === id);
+  check(
+    "the kimi models are the CLI's list, under the names it shows",
+    kimiModels.length === 7 && kimiModel("kimi-code/kimi-for-coding")?.displayName === "K2.8 Preview" &&
+      kimiModel("kimi-code/k3")?.displayName === "K3 (Retiring Dec 18)" &&
+      kimiModel("kimi-code/kimi-for-coding-highspeed")?.efforts?.length === 0 &&
+      kimiModel("gpt-stand-alias")?.efforts?.join(",") === "low,high,max" &&
+      kimiModels.filter((model) => model.isDefault).map((model) => model.id).join(",") === "kimi-code/kimi-for-coding" &&
+      status.text.includes("- kimi-code/kimi-for-coding — K2.8 Preview (Kimi default). 1,048,576 tokens of context. Efforts: low, high, max.") &&
+      status.text.includes("- kimi-code/kimi-for-coding-highspeed — K2.7 Code Highspeed. 262,144 tokens of context."),
+    `${JSON.stringify(kimiModels)} | ${status.text.slice(-500)}`,
+  );
+  const kimiConfigFile = path.join(standIn.KIMI_CODE_HOME, "config.toml");
+  const kimiConfig = readFileSync(kimiConfigFile, "utf8");
+  const kimiCatalogLog = path.join(standIn.FAKE_KIMI_HOME, "provider-list.log");
+  const catalogReads = readFileSync(kimiCatalogLog, "utf8");
+  try {
+    writeFileSync(kimiConfigFile, kimiConfig.replace(
+      'default_model = "kimi-code/kimi-for-coding"',
+      'default_model = "kimi-code/kimi-for-coding-highspeed"',
+    ));
+    const changedDefault = await call("codex_status");
+    const marked = changedDefault.data?.providers?.kimi?.models?.filter((model) => model.isDefault);
+    check(
+      "the Kimi default follows the config while the catalog stays cached",
+      readFileSync(kimiCatalogLog, "utf8") === catalogReads &&
+        marked?.map((model) => model.id).join(",") === "kimi-code/kimi-for-coding-highspeed" &&
+        changedDefault.data?.defaults?.find((row) => row.kind === "plan" && row.provider === "kimi")?.model === marked[0].id &&
+        changedDefault.text.includes("- kimi-code/kimi-for-coding-highspeed — K2.7 Code Highspeed (Kimi default).") &&
+        !changedDefault.text.includes("K2.8 Preview (Kimi default)"),
+      `${JSON.stringify(marked)} | ${changedDefault.text.slice(-700)}`,
+    );
+  } finally {
+    writeFileSync(kimiConfigFile, kimiConfig);
+  }
   check(
     "six slot choices with sources",
     status.data?.defaults?.length === 6 &&
@@ -312,9 +350,20 @@ try {
   );
   await call("codex_defaults", { kind: "review", provider: "codex", reset: true });
   const foreignNamed = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], model: "gpt-6.2-sol", wait_ms: 0 });
-  check("a foreign model named explicitly is refused", foreignNamed.isError && foreignNamed.text.includes('provider "codex"'));
+  check(
+    "a foreign model named explicitly is refused with the existing provider hint",
+    foreignNamed.isError && foreignNamed.text.includes('Pass provider "codex", or call codex_plan, codex_review or codex_run.'),
+    foreignNamed.text,
+  );
+  const alias = "gpt-stand-alias";
+  const namedAlias = await call("kimi_plan", { objective: "алиас из каталога Kimi", cwd: work, model: alias, effort: "low", wait_ms: 30000 });
+  check("a Codex-shaped alias from the Kimi catalog can be named", namedAlias.data?.job?.status === "completed" && namedAlias.data.job.model === alias, namedAlias.text);
+  const savedAlias = await call("codex_defaults", { kind: "plan", provider: "kimi", model: alias, effort: "low" });
+  check("a Codex-shaped alias from the Kimi catalog can be saved", !savedAlias.isError && kimiRow("plan", savedAlias).model === alias, savedAlias.text);
+  const aliasFromSlot = await call("kimi_plan", { objective: "алиас из слота Kimi", cwd: work, wait_ms: 30000 });
+  check("the saved Kimi alias reaches the job", aliasFromSlot.data?.job?.status === "completed" && aliasFromSlot.data.job.model === alias, aliasFromSlot.text);
   // A flat choice of the days of one provider: its provider becomes the routing, and its model goes to that
-  // provider's slot. The effort does not follow it to Kimi, which takes none from the bridge.
+  // provider's slot. Its effort stays out of the Kimi slot: Kimi took none when it was saved.
   writeFileSync(
     path.join(scratch, "bridge-home", "settings.json"),
     JSON.stringify({ plan: { provider: "kimi", model: "kimi-code/k3.1-pro", effort: "high" } }),
@@ -335,6 +384,19 @@ try {
     JSON.stringify({ error: legacyJob.data?.job?.error, notes: legacyJob.data?.job?.notes }),
   );
   await call("codex_defaults", { kind: "plan", reset: true });
+  // A saved model the CLI's list no longer knows is refused whatever its name looks like: it is not taken for
+  // the other provider's and swapped for the CLI's own.
+  writeFileSync(
+    path.join(scratch, "bridge-home", "settings.json"),
+    JSON.stringify({ plan: { kimi: { model: "gpt-6.2-sol", effort: "low" } } }),
+  );
+  const goneSaved = await call("kimi_plan", { objective: "не туда", cwd: work, wait_ms: 0 });
+  check(
+    "a saved model missing from the CLI's list is refused whatever its name",
+    goneSaved.isError && goneSaved.text.includes('has the model "gpt-6.2-sol", which is not available to Kimi.'),
+    goneSaved.text,
+  );
+  await call("codex_defaults", { kind: "plan", reset: true });
   const kimiResumed = await call("kimi_plan", { objective: "Уточни план Kimi", cwd: work, thread_id: kimiPlan.data.job.threadId, wait_ms: 30000 });
   check("a kimi follow-up resumes its session", kimiResumed.data?.job?.status === "completed" && kimiResumed.data.job.threadId === kimiPlan.data.job.threadId, kimiResumed.data?.job?.error ?? "");
   const kimiReview = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
@@ -352,6 +414,58 @@ try {
   check("a codex model on kimi is refused with a hint", wrongProviderModel.isError && wrongProviderModel.text.includes('provider "codex"'));
   const platformOnly = await call("kimi_plan", { objective: "не туда", cwd: work, model: "kimi-k2-thinking", wait_ms: 0 });
   check("a platform-only kimi model is refused with the list", platformOnly.isError && platformOnly.text.includes("kimi-code/k3.1-pro"));
+  // The list is the CLI's alone: a model it lists can be saved, whatever any bridge release knew.
+  const listedOnly = await call("codex_defaults", { kind: "review", provider: "kimi", model: "kimi-code/k3-256k" });
+  check("a model only the CLI's list knows can be saved", !listedOnly.isError, listedOnly.text);
+  await call("codex_defaults", { kind: "review", provider: "kimi", reset: true });
+
+  console.log("kimi models the CLI cannot list");
+  // A Kimi CLI too old for `provider list` leaves the bridge without a list. A named model then passes unchecked
+  // and the status says so, the way it does when the Codex list cannot be read.
+  const old = await connect({ env: standInEnvironment(path.join(scratch, "old-kimi"), { FAKE_KIMI_NO_PROVIDER_LIST: "1" }) });
+  extraBridges.push(old);
+  const oldStatus = await old.call("codex_status");
+  const unchecked = await old.call("kimi_plan", { objective: "модель без списка", cwd: work, model: "kimi-code/no-such-alias", wait_ms: 30000 });
+  check(
+    "without a list from the CLI the model passes unchecked, and the status says why",
+    oldStatus.data?.providers?.kimi?.found === true && oldStatus.data.providers.kimi.models === null &&
+      /unknown command 'provider'/.test(oldStatus.data.providers.kimi.catalogError ?? "") &&
+      oldStatus.text.includes("The Kimi model list is unavailable right now") && oldStatus.text.includes("passed to Kimi unchecked") &&
+      unchecked.data?.job?.status === "completed",
+    `${JSON.stringify(oldStatus.data?.providers?.kimi)} | ${unchecked.text.slice(0, 200)}`,
+  );
+  // Without a config.toml the CLI is not asked at all — the real one would create the file — and none is made.
+  const bare = standInEnvironment(path.join(scratch, "bare-kimi"));
+  rmSync(bare.KIMI_CODE_HOME, { recursive: true, force: true });
+  const fresh = await connect({ env: bare });
+  extraBridges.push(fresh);
+  const bareStatus = await fresh.call("codex_status");
+  check(
+    "without a Kimi config the CLI is not asked for a list, and no config is made",
+    bareStatus.data?.providers?.kimi?.models === null && /no config/.test(bareStatus.data.providers.kimi.catalogError ?? "") &&
+      !existsSync(bare.KIMI_CODE_HOME) && !existsSync(path.join(bare.FAKE_KIMI_HOME, "provider-list.log")),
+    JSON.stringify(bareStatus.data?.providers?.kimi),
+  );
+  // A CLI that lists no model at all refuses every named model, without pointing at an empty list.
+  const emptied = await connect({ env: standInEnvironment(path.join(scratch, "no-models"), { FAKE_KIMI_NO_MODELS: "1" }) });
+  extraBridges.push(emptied);
+  const emptiedStatus = await emptied.call("codex_status");
+  const namedAnyway = await emptied.call("kimi_plan", { objective: "модель без списка", cwd: work, model: "kimi-code/k3.1-pro", wait_ms: 0 });
+  check(
+    "a CLI that lists no model refuses every named model without a list",
+    emptiedStatus.data?.providers?.kimi?.models?.length === 0 && emptiedStatus.text.includes("The Kimi CLI lists no model; run `kimi login`") &&
+      namedAnyway.isError && /not available to Kimi\. The Kimi CLI lists no model; codex_status says why\./.test(namedAnyway.text),
+    `${JSON.stringify(emptiedStatus.data?.providers?.kimi)} | ${namedAnyway.text}`,
+  );
+  const malformed = await connect({ env: standInEnvironment(path.join(scratch, "bad-models"), { FAKE_KIMI_BAD_CATALOG_JSON: "1" }) });
+  extraBridges.push(malformed);
+  const malformedStatus = await malformed.call("codex_status");
+  const malformedKimi = malformedStatus.data?.providers?.kimi;
+  check(
+    "a catalog response that is not JSON says why the list is unavailable",
+    malformedKimi?.models === null && malformedKimi.catalogError === "kimi provider list --json printed no JSON",
+    JSON.stringify(malformedKimi),
+  );
 
   const pinnedKimi = await call("codex_defaults", { kind: "plan", default_provider: "kimi" });
   check("the routing provider is saved per kind", !pinnedKimi.isError && pinnedKimi.data.routing.plan === "kimi", pinnedKimi.text);
@@ -361,6 +475,170 @@ try {
   check("codex_plan follows the routing provider", routedJob.data?.job?.status === "completed" && routedJob.data.job.provider === "kimi", JSON.stringify(routedJob.data?.job?.provider));
   const restoredProvider = await call("codex_defaults", { kind: "plan", default_provider: "codex" });
   check("the routing provider comes back to codex", restoredProvider.data.routing.plan === "codex");
+
+  console.log("kimi effort");
+  // The effort of a Kimi job is forced through the CLI's environment. It is passed when the bridge was given one —
+  // in the call or in the slot — and never when only the Kimi config names one: the stand's config says "high".
+  const lastRunIn = (stand) => readFileSync(path.join(stand.FAKE_KIMI_HOME, "runs.log"), "utf8").trimEnd().split("\n").at(-1);
+  const lastRun = () => lastRunIn(standIn);
+  const effortPlan = await call("kimi_plan", { objective: "усилие из аргумента", cwd: work, model: "kimi-code/k3.1-pro", effort: "low", wait_ms: 30000 });
+  check(
+    "an effort named in the call reaches the Kimi run",
+    effortPlan.data?.job?.status === "completed" && lastRun() === "kimi-code/k3.1-pro low",
+    `${effortPlan.data?.job?.error ?? ""} | run: ${lastRun()}`,
+  );
+  // The follow-up names no model, so the resumed session keeps its own; the effort still travels.
+  const effortFollowUp = await call("kimi_plan", { objective: "усилие в продолжении", cwd: work, thread_id: effortPlan.data.job.threadId, effort: "max", wait_ms: 30000 });
+  check("a follow-up carries its own effort", effortFollowUp.data?.job?.status === "completed" && lastRun() === "- max", `run: ${lastRun()}`);
+  const highspeed = await call("kimi_plan", {
+    objective: "сеанс на модели без усилий", cwd: work, model: "kimi-code/kimi-for-coding-highspeed", wait_ms: 30000,
+  });
+  const highspeedJob = highspeed.data?.job;
+  check(
+    "the highspeed session starts on a model with no declared efforts",
+    highspeedJob?.status === "completed" && Boolean(highspeedJob.threadId) && lastRun() === "kimi-code/kimi-for-coding-highspeed -",
+    highspeed.text,
+  );
+  const highspeedFollowUp = await call("kimi_plan", {
+    objective: "усилие в сеансе модели без усилий", cwd: work, thread_id: highspeedJob?.threadId, effort: "low", wait_ms: 30000,
+  });
+  const resumedHighspeedJob = highspeedFollowUp.data?.job;
+  const uncheckedEffortNote = 'The effort "low" is passed to Kimi unchecked: ' +
+    "the follow-up runs on the model of its session, which the bridge cannot read.";
+  check(
+    "a Kimi follow-up with no model carries the effort unchecked",
+    resumedHighspeedJob?.status === "completed" && resumedHighspeedJob.threadId === highspeedJob?.threadId && lastRun() === "- low" &&
+      resumedHighspeedJob.notes?.includes(uncheckedEffortNote),
+    `${highspeedFollowUp.text} | run: ${lastRun()}`,
+  );
+  const unforced = await call("kimi_plan", { objective: "усилие не задано", cwd: work, wait_ms: 30000 });
+  check(
+    "with no effort given, the effort of the Kimi config is left to the CLI",
+    unforced.data?.job?.status === "completed" && lastRun().endsWith(" -"),
+    `run: ${lastRun()}`,
+  );
+  const unsupportedEffort = await call("kimi_plan", { objective: "не туда", cwd: work, effort: "medium", wait_ms: 0 });
+  check(
+    "an effort the Kimi model does not support is refused with its efforts",
+    unsupportedEffort.isError && unsupportedEffort.text.includes('has the effort "medium", which model kimi-code/kimi-for-coding does not support. Its efforts: low, high, max.'),
+    unsupportedEffort.text,
+  );
+  const undeclaredEffort = await call("kimi_plan", { objective: "не туда", cwd: work, model: "kimi-code/kimi-for-coding-highspeed", effort: "low", wait_ms: 0 });
+  check(
+    "an effort for a model that declares none is refused",
+    undeclaredEffort.isError && undeclaredEffort.text.includes("declares no efforts for it, so none can be passed."),
+    undeclaredEffort.text,
+  );
+  const savedKimiEffort = await call("codex_defaults", { kind: "review", provider: "kimi", model: "kimi-code/k3.1-pro", effort: "low" });
+  const savedKimiEffortRow = kimiRow("review", savedKimiEffort);
+  check(
+    "a saved Kimi effort is reported with the panel as its source and no warning",
+    !savedKimiEffort.isError && savedKimiEffortRow.effort === "low" && savedKimiEffortRow.effortSource === "bridge panel" &&
+      savedKimiEffortRow.warnings.length === 0 && !/no effort flag/i.test(savedKimiEffort.text),
+    `${savedKimiEffort.text} | ${JSON.stringify(savedKimiEffortRow)}`,
+  );
+  const savedEffortJob = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
+  check("the saved Kimi effort reaches the job", savedEffortJob.data?.job?.status === "completed" && lastRun() === "kimi-code/k3.1-pro low", `run: ${lastRun()}`);
+  const refusedKimiEffort = await call("codex_defaults", { kind: "review", provider: "kimi", model: "kimi-code/k3.1-pro", effort: "medium" });
+  check(
+    "a saved Kimi effort is checked against the model",
+    refusedKimiEffort.isError && refusedKimiEffort.text.includes('does not support the effort "medium"'),
+    refusedKimiEffort.text,
+  );
+  await call("codex_defaults", { kind: "review", provider: "kimi", reset: true });
+  // The model a job runs with is the one the status names, also when the choice leaves it to the CLI: the Codex
+  // config says gpt-6.2-sol while the catalog marks gpt-6.3-astra.
+  const named = await call("codex_status");
+  check(
+    "a slot left to the CLI names the model a job runs with",
+    codexRow("plan", named)?.modelSource === "Codex config" && codexRow("plan", named)?.effectiveModel === "gpt-6.2-sol" &&
+      kimiRow("plan", named)?.effectiveModel === "kimi-code/kimi-for-coding",
+    JSON.stringify([codexRow("plan", named), kimiRow("plan", named)]),
+  );
+  // An effort saved beside the CLI's default model is checked against the model the config names at the time:
+  // the status warns as soon as that model refuses the effort, the way the next run would.
+  const besideCliModel = await call("codex_defaults", { kind: "run", provider: "kimi", model: null, effort: "low" });
+  check(
+    "an effort can be saved beside the CLI's default model",
+    kimiRow("run", besideCliModel)?.model === null && kimiRow("run", besideCliModel)?.effectiveModel === "kimi-code/kimi-for-coding" &&
+      kimiRow("run", besideCliModel)?.warnings.length === 0,
+    `${besideCliModel.text.slice(-400)} | ${JSON.stringify(kimiRow("run", besideCliModel))}`,
+  );
+  try {
+    writeFileSync(kimiConfigFile, kimiConfig.replace(
+      'default_model = "kimi-code/kimi-for-coding"',
+      'default_model = "kimi-code/kimi-for-coding-highspeed"',
+    ));
+    const movedDefault = await call("codex_status");
+    check(
+      "a saved effort is warned about once the CLI's default model refuses it",
+      kimiRow("run", movedDefault)?.effectiveModel === "kimi-code/kimi-for-coding-highspeed" &&
+        kimiRow("run", movedDefault)?.warnings.join("|") === "model kimi-code/kimi-for-coding-highspeed does not support this effort",
+      `${JSON.stringify(kimiRow("run", movedDefault))} | ${movedDefault.text.slice(-500)}`,
+    );
+  } finally {
+    writeFileSync(kimiConfigFile, kimiConfig);
+  }
+  await call("codex_defaults", { kind: "run", provider: "kimi", reset: true });
+  // An effort variable the bridge merely inherited — from a shell profile, say — speaks for no run: the CLI is
+  // told what the bridge chose, or nothing. The name in lower case is the same variable on Windows.
+  const effortVariable = process.platform === "win32" ? "kimi_model_thinking_effort" : "KIMI_MODEL_THINKING_EFFORT";
+  const strayStand = standInEnvironment(path.join(scratch, "stray-effort"), {
+    [effortVariable]: "max",
+    AGENT_BRIDGE_REVIEW_MODEL: "gpt-6.3-astra",
+  });
+  const stray = await connect({ env: strayStand });
+  extraBridges.push(stray);
+  const refusedConfigEffort = await stray.call("codex_defaults", { kind: "review", provider: "kimi", effort: "medium" });
+  check(
+    "the Kimi config model validates a saved effort even with a Codex plugin model set",
+    refusedConfigEffort.isError &&
+      refusedConfigEffort.text.includes('Model kimi-code/kimi-for-coding does not support the effort "medium". Its efforts: low, high, max.'),
+    refusedConfigEffort.text,
+  );
+  await stray.call("kimi_plan", { objective: "без усилия при чужой переменной", cwd: work, wait_ms: 30000 });
+  const strayUnforced = lastRunIn(strayStand);
+  await stray.call("kimi_plan", { objective: "с усилием при чужой переменной", cwd: work, effort: "low", wait_ms: 30000 });
+  check(
+    "an inherited effort variable reaches no run, and the chosen effort wins",
+    strayUnforced.endsWith(" -") && lastRunIn(strayStand).endsWith(" low"),
+    `${strayUnforced} | ${lastRunIn(strayStand)}`,
+  );
+  // A config that names no default model leaves the effort to the CLI: the mark an earlier catalog read took
+  // from the config does not stand in for it.
+  const unmarkedStand = standInEnvironment(path.join(scratch, "no-default-model"));
+  const unmarkedConfig = path.join(unmarkedStand.KIMI_CODE_HOME, "config.toml");
+  writeFileSync(
+    unmarkedConfig,
+    readFileSync(unmarkedConfig, "utf8").replace(
+      'default_model = "kimi-code/kimi-for-coding"',
+      'default_model = "kimi-code/kimi-for-coding-highspeed"',
+    ),
+  );
+  const unmarked = await connect({ env: unmarkedStand });
+  extraBridges.push(unmarked);
+  await unmarked.call("codex_status");
+  writeFileSync(unmarkedConfig, readFileSync(unmarkedConfig, "utf8").replace(/^default_model = .*\r?\n/m, ""));
+  const unmarkedPlan = await unmarked.call("kimi_plan", { objective: "усилие без модели по умолчанию", cwd: work, effort: "low", wait_ms: 30000 });
+  check(
+    "a Kimi config without a default model leaves a named effort unchecked",
+    unmarkedPlan.data?.job?.status === "completed" && lastRunIn(unmarkedStand) === "- low",
+    `${unmarkedPlan.text.slice(0, 300)} | run: ${lastRunIn(unmarkedStand)}`,
+  );
+  // A follow-up with an effort and no model needs no model list, so a cold cache asks the CLI for none.
+  const coldStand = standInEnvironment(path.join(scratch, "cold-catalog"));
+  const cold = await connect({ env: coldStand });
+  extraBridges.push(cold);
+  const coldPlan = await cold.call("kimi_plan", { objective: "сеанс без чтения каталога", cwd: work, wait_ms: 30000 });
+  const coldFollowUp = await cold.call("kimi_plan", {
+    objective: "продолжение с усилием без чтения каталога", cwd: work, thread_id: coldPlan.data?.job?.threadId, effort: "low", wait_ms: 30000,
+  });
+  check(
+    "a Kimi follow-up with an effort and no model asks for no model list",
+    coldFollowUp.data?.job?.status === "completed" && lastRunIn(coldStand) === "- low" &&
+      !existsSync(path.join(coldStand.FAKE_KIMI_HOME, "provider-list.log")),
+    `${coldFollowUp.text.slice(0, 200)} | run: ${lastRunIn(coldStand)}`,
+  );
 
   console.log("kimi usage");
   // The /usages endpoint of the Kimi API, stood in by a local server; the credentials live in the stand's

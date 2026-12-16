@@ -846,19 +846,30 @@
             (item.title ? ' title="' + esc(item.title) + '"' : "") + ">" + esc(item.label) + "</option>",
         )
         .join("");
-    // One block per kind: the header carries the routing toggle, then a row per provider with its own
-    // model and effort — both assignments stay visible at once, no switching needed.
+    // One block per kind: the header carries the routing toggle, then a row per provider — both assignments stay
+    // visible at once, no switching needed.
     const blocks = KIND_LIST.map((kind) => {
       const slotRows = PROVIDER_LIST.map((provider) => {
         const choice = choices.find((item) => item.kind === kind && (item.provider ?? "codex") === provider);
         if (!choice) return "";
         const models = providers[provider]?.models ?? (provider === "codex" ? state.status?.models ?? [] : []);
-        const entry = models.find((model) => model.id === choice.model) ?? null;
+        // With the model left to the CLI, a job runs on the model its config names, else on the catalog's default:
+        // the status names that model, and its efforts are the ones offered here.
+        const entry = models.find((model) => model.id === (choice.model ?? choice.effectiveModel)) ?? null;
         const efforts = entry ? entry.efforts : [];
         const effortItems = efforts.map((effort) => ({ value: effort, label: effort }));
         // A value the list does not know stays visible, so that nothing is dropped silently.
         if (choice.effort && !efforts.includes(choice.effort)) effortItems.push({ value: choice.effort, label: choice.effort });
-        const modelItems = models.map((model) => ({ value: model.id, label: model.id, title: model.description }));
+        // A provider that names its models (Kimi does, the way the CLI's picker does) gets the name for a label, and
+        // the id a call names leads the tooltip. Without a name the id is the label and the tooltip describes it.
+        const modelItems = models.map((model) => {
+          const named = Boolean(model.displayName) && model.displayName !== model.id;
+          return {
+            value: model.id,
+            label: named ? model.displayName : model.id,
+            title: named ? [model.id, model.description].filter(Boolean).join(" — ") : model.description,
+          };
+        });
         if (choice.model && !models.some((model) => model.id === choice.model)) {
           modelItems.push({ value: choice.model, label: choice.model });
         }
@@ -882,8 +893,8 @@
           options(modelItems, choice.model ?? "") + "</select>" +
           '<select class="select" data-kind="' + kind + '" data-provider="' + provider + '" data-field="effort" aria-label="' +
             esc(PROVIDER_LABELS[provider] + ": " + t(choice.kind) + ": " + t("effort")) + '">' +
-          '<option value=""' + (choice.effort ? "" : " selected") + ">" + esc(t("effortDefault")) + "</option>" +
-          options(effortItems, choice.effort ?? "") + "</select>" +
+            '<option value=""' + (choice.effort ? "" : " selected") + ">" + esc(t("effortDefault")) + "</option>" +
+            options(effortItems, choice.effort ?? "") + "</select>" +
           (overridden
             ? '<button class="btn-mini" type="button" data-act="reset" data-kind="' + kind + '" data-provider="' + provider +
               '" title="' + esc(t("resetTitle")) + '">' + esc(t("resetLabel")) + "</button>"

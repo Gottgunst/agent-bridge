@@ -263,10 +263,11 @@ function stderrSummary(stderr) {
 /**
  * Runs Codex once. `input` is written to stdin, so prompts never cross a shell.
  * `onEvent` receives the Codex event objects (those with a string `type`); `onLine` receives every JSON line
- * of the stream, which is how the Kimi provider reads its own `role`-shaped lines.
+ * of the stream, which is how the Kimi provider reads its own `role`-shaped lines. `env`, when given, is the
+ * child's whole environment instead of the bridge's own: that is how the Kimi provider hands over the effort.
  * The returned promise resolves with the outcome; `promise.cancel()` stops the process tree.
  */
-export function runCodex(launch, { cwd, argv, input, timeoutMs, onEvent, onLine, onProcess }) {
+export function runCodex(launch, { cwd, argv, input, timeoutMs, onEvent, onLine, onProcess, env }) {
   let child = null;
   let timer = null;
   let cancelRequested = false;
@@ -287,6 +288,8 @@ export function runCodex(launch, { cwd, argv, input, timeoutMs, onEvent, onLine,
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      // A child without an environment of its own inherits the bridge's.
+      ...(env ? { env } : {}),
     });
     onProcess?.(child);
     timer = setTimeout(() => {

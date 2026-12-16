@@ -1,10 +1,73 @@
 // A stand-in for the Kimi Code CLI that answers the bridge with plausible data and spends no Kimi quota.
 // The tests point AGENT_BRIDGE_KIMI at a launcher that runs node with this file, so a process started with
-// Kimi's arguments (--version, session list, prompt mode) behaves like Kimi Code CLI in stream-json mode.
+// Kimi's arguments (--version, provider list, session list, prompt mode) behaves like Kimi Code CLI in stream-json mode.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const VERSION = "2.10.1-fake";
+
+// The aliases and picker names from one Kimi Code login, plus an alias from a custom provider.
+// The provider section is left out here; the bridge reads the models alone.
+const CATALOG = {
+  "kimi-code/kimi-for-coding": {
+    provider: "managed:kimi-code",
+    model: "kimi-for-coding",
+    maxContextSize: 1048576,
+    capabilities: ["thinking", "always_thinking", "image_in", "video_in", "tool_use", "dynamically_loaded_tools"],
+    displayName: "K2.8 Preview",
+    supportEfforts: ["low", "high", "max"],
+    defaultEffort: "max",
+  },
+  "kimi-code/kimi-for-coding-highspeed": {
+    provider: "managed:kimi-code",
+    model: "kimi-for-coding-highspeed",
+    maxContextSize: 262144,
+    capabilities: ["thinking", "always_thinking", "image_in", "video_in", "tool_use"],
+    displayName: "K2.7 Code Highspeed",
+  },
+  "kimi-code/k3": {
+    provider: "managed:kimi-code",
+    model: "k3",
+    maxContextSize: 1048576,
+    capabilities: ["thinking", "always_thinking", "image_in", "video_in", "tool_use", "dynamically_loaded_tools"],
+    displayName: "K3 (Retiring Dec 18)",
+    supportEfforts: ["low", "high", "max"],
+    defaultEffort: "high",
+  },
+  "kimi-code/k3-256k": {
+    provider: "managed:kimi-code",
+    model: "k3-256k",
+    maxContextSize: 262144,
+    capabilities: ["thinking", "always_thinking", "image_in", "tool_use", "dynamically_loaded_tools"],
+    displayName: "K3-256k (Retiring Dec 18)",
+    supportEfforts: ["low", "high", "max"],
+    defaultEffort: "high",
+  },
+  "kimi-code/k3.1-pro": {
+    provider: "managed:kimi-code",
+    model: "k3.1-pro",
+    maxContextSize: 1048576,
+    capabilities: ["thinking", "always_thinking", "image_in", "video_in", "tool_use", "dynamically_loaded_tools"],
+    displayName: "K3.1 Pro",
+    supportEfforts: ["low", "high", "max"],
+    defaultEffort: "high",
+  },
+  "kimi-code/k3.1-pro-highspeed": {
+    provider: "managed:kimi-code",
+    model: "k3.1-pro-highspeed",
+    maxContextSize: 1048576,
+    capabilities: ["thinking", "always_thinking", "image_in", "video_in", "tool_use", "dynamically_loaded_tools"],
+    displayName: "K3.1 Pro Highspeed 2x Usage Cost",
+    supportEfforts: ["low", "high", "max"],
+    defaultEffort: "high",
+  },
+  "gpt-stand-alias": {
+    provider: "stand",
+    model: "stand-model",
+    displayName: "Stand model",
+    supportEfforts: ["low", "high", "max"],
+  },
+};
 
 await standIn(process.argv.slice(2));
 
@@ -54,6 +117,33 @@ async function standIn(argv) {
     return;
   }
 
+  // --- kimi provider list --json: the model aliases of the CLI's own config ----------------------------------
+
+  if (argv[0] === "provider" && argv[1] === "list") {
+    // Every call goes on record, so a test can tell a reading that asked the CLI from one that did not.
+    if (process.env.FAKE_KIMI_HOME && existsSync(process.env.FAKE_KIMI_HOME)) {
+      appendFileSync(path.join(process.env.FAKE_KIMI_HOME, "provider-list.log"), "list\n");
+    }
+    // What a CLI too old for the command answers.
+    if (process.env.FAKE_KIMI_NO_PROVIDER_LIST) {
+      err("error: unknown command 'provider'");
+      process.exitCode = 1;
+      return;
+    }
+    if (!argv.includes("--json")) {
+      err("kimi fake: only provider list --json is implemented.");
+      process.exitCode = 1;
+      return;
+    }
+    if (process.env.FAKE_KIMI_BAD_CATALOG_JSON) {
+      out("kimi fake: invalid catalog output");
+      return;
+    }
+    // A revoked Kimi login leaves the CLI its config but not a single model.
+    out(JSON.stringify({ providers: {}, models: process.env.FAKE_KIMI_NO_MODELS ? {} : CATALOG }, null, 2));
+    return;
+  }
+
   // --- kimi session list: the store of saved sessions ----------------------------------------------------------
 
   if (argv[0] === "session") {
@@ -77,6 +167,11 @@ async function standIn(argv) {
   }
   const resumedId = option(["--resume", "-r", "--session", "-S"]);
   const format = option(["--output-format"]);
+  // Every prompt run goes on record as "model effort": the alias it was asked for, and the effort the bridge
+  // forces through the environment, "-" when it set none.
+  if (process.env.FAKE_KIMI_HOME && existsSync(process.env.FAKE_KIMI_HOME)) {
+    appendFileSync(path.join(process.env.FAKE_KIMI_HOME, "runs.log"), `${option(["-m", "--model"]) ?? "-"} ${process.env.KIMI_MODEL_THINKING_EFFORT ?? "-"}\n`);
+  }
   if (format !== "stream-json") {
     err("kimi fake: only --output-format stream-json is implemented.");
     process.exitCode = 1;
