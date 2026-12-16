@@ -132,6 +132,7 @@
   .btn svg { width: 14px; height: 14px; flex: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  #status { display: grid; gap: 6px; }
   .strip {
     display: flex;
     align-items: center;
@@ -163,10 +164,14 @@
   .quota-note.is-bad { color: var(--bad); }
   .facts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 10px; color: var(--ink-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 
-  .choice { display: grid; grid-template-columns: minmax(78px, auto) minmax(0, 1fr); gap: 2px 12px; padding: 7px 0; }
+  .choice { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 8px; padding: 7px 0; }
   .choice + .choice { border-top: 1px solid var(--line); }
   .choice-kind { color: var(--ink-2); }
-  .choice-value { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+  .choice-value { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+  .choice-value .select { min-width: 0; padding-inline: 4px; }
+  .choice-value .select[data-field="model"] { flex: 1 1 auto; min-width: 6.5em; }
+  .choice-value .select[data-field="effort"] { flex: 0 1 10em; min-width: 6em; }
+  .choice-value .btn-mini { flex: none; padding-inline: 2px; }
   .choice-source { grid-column: 2; color: var(--ink-3); font-size: var(--text-xs); }
   .choice-warn { grid-column: 2; color: var(--warn); font-size: var(--text-xs); }
   .select {
@@ -810,10 +815,10 @@
       const kimiHint = kimi?.found ? (kimi.error || (kimi.loggedIn === false ? t("kimiNotLoggedIn") : t("kimiFound"))) : t("kimiMissing");
       const kimiLine = '<div class="strip-text"><strong>Kimi CLI</strong>' + kimiVersion +
         '<span class="faint">·</span><span class="muted">' + esc(kimiHint) + "</span></div>";
-      $("status").innerHTML = strip(
-        status.found ? (status.loggedIn ? "strip-ok" : "strip-warn") : "strip-bad",
-        codexLine + kimiLine,
-      );
+      const kimiTone = !kimi?.found ? "" : kimi.error || kimi.loggedIn === false ? "strip-warn" : "strip-ok";
+      $("status").innerHTML =
+        strip(status.found ? (status.loggedIn ? "strip-ok" : "strip-warn") : "strip-bad", codexLine) +
+        strip(kimiTone, kimiLine);
     }
     renderDefaults();
   }

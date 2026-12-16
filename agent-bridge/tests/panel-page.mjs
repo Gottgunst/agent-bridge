@@ -201,6 +201,13 @@ try {
   check("the host's design variables are applied", root.classList.contains("host") && root.style.values.get("--color-background") === "#ffffff");
   check("the notice makes way for the content", byId(opened, "notice").hidden && !byId(opened, "content").hidden);
   check("status line", /Codex CLI.*Logged in using ChatGPT/.test(text(byId(opened, "status"))), text(byId(opened, "status")));
+  const statusStrips = byId(opened, "status").querySelectorAll(".strip");
+  check(
+    "Codex CLI and Kimi CLI have separate status strips",
+    statusStrips.length === 2 && statusStrips.every((strip) => strip.querySelectorAll(".dot").length === 1) &&
+      /^Codex CLI/.test(text(statusStrips[0])) && /^Kimi CLI/.test(text(statusStrips[1])),
+    text(byId(opened, "status")),
+  );
   const quota = text(byId(opened, "quota"));
   check("both windows with their percentages", /17%/.test(quota) && /свободно 83%/.test(quota) && /5 часов/.test(quota) && /Неделя.*3%/.test(quota), quota);
   // The five-hour window resets today or tomorrow, depending on the hour the scenario runs; the week one names its weekday.
@@ -235,6 +242,13 @@ try {
     byId(opened, "defaults").querySelectorAll(".kind-block").length === 3 &&
       rows.length === 6 &&
       byId(opened, "defaults").querySelectorAll("select").length === 12,
+  );
+  check(
+    "both selects stay inside each row's choice value",
+    rows.every((row) => {
+      const value = row.querySelector(".choice-value");
+      return Boolean(value) && ["model", "effort"].every((field) => value.querySelector(`select[data-field="${field}"]`));
+    }),
   );
   check("the routing toggles start on codex", ["plan", "review", "run"].every((kind) => routeOf(kind, "codex").classList.contains("route-active")));
   check(
