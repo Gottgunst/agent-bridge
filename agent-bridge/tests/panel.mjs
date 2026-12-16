@@ -481,7 +481,7 @@ try {
       JSON.stringify(broken.data?.kimi),
     );
 
-    // A machine with Kimi alone: no Codex CLI, and still the Kimi quota.
+    // A machine with Kimi alone: no Codex CLI, and still the Kimi quota — and still Kimi jobs.
     credential("fresh-token", Date.now() + hour);
     const kimiOnly = await usageServer({ AGENT_BRIDGE_CODEX: path.join(usageScratch, "no-such-codex.exe") });
     try {
@@ -493,6 +493,18 @@ try {
           only.text.includes("Usage windows are not available") &&
           only.text.includes("Kimi Code plan:"),
         `${only.isError} ${JSON.stringify(only.data).slice(0, 200)}`,
+      );
+      const onlyStatus = await kimiOnly.call("codex_status");
+      const onlyJob = await kimiOnly.call("kimi_plan", { objective: "план без Codex CLI", cwd: work, wait_ms: 30000 });
+      check(
+        "without Codex CLI kimi still plans",
+        onlyStatus.data?.found === false && onlyJob.data?.job?.status === "completed" && onlyJob.data.job.provider === "kimi",
+        JSON.stringify({
+          status: onlyStatus.data?.found,
+          job: onlyJob.data?.job?.status,
+          error: onlyJob.data?.job?.error,
+          text: onlyJob.isError ? onlyJob.text : "",
+        }),
       );
     } finally {
       kimiOnly.close();
