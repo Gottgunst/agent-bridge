@@ -1515,8 +1515,11 @@ const TOOLS = [
       try {
         launch = await resolveCodex();
       } catch (error) {
+        // The Kimi reading needs no Codex: a machine with Kimi alone still gets its quota.
+        const kimi = await kimiUsage();
+        data.kimi = kimi;
         data.error = error.message;
-        return textResult(error.message, true, data);
+        return textResult([`Usage windows are not available: ${error.message}`, "", ...kimiUsageLines(kimi)].join("\n"), !kimi.available, data);
       }
       const [account, kimi] = await Promise.all([accountUsage(launch), kimiUsage()]);
       const { limits, tokens } = account;

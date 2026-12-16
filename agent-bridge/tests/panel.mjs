@@ -340,7 +340,9 @@ try {
   const usageServer = (settings = {}) =>
     connect({
       env: {
-        ...standInEnvironment(usageScratch, settings),
+        ...standInEnvironment(usageScratch),
+        // After the stand's own values, so that a test can also take the Codex stand-in away.
+        ...settings,
         KIMI_CODE_BASE_URL: `http://127.0.0.1:${usageStub.address().port}/coding/v1`,
         FAKE_KIMI_CREDENTIAL: credentialFile,
       },
@@ -427,6 +429,24 @@ try {
       broken.data?.kimi?.available === false && broken.data.kimi.reason === "http" && broken.data.kimi.status === 500,
       JSON.stringify(broken.data?.kimi),
     );
+
+    // A machine with Kimi alone: no Codex CLI, and still the Kimi quota.
+    credential("fresh-token", Date.now() + hour);
+    const kimiOnly = await usageServer({ AGENT_BRIDGE_CODEX: path.join(usageScratch, "no-such-codex.exe") });
+    try {
+      const only = await kimiOnly.call("codex_usage");
+      check(
+        "without Codex CLI the kimi quota is still read",
+        only.data?.kimi?.available === true &&
+          !only.isError &&
+          only.text.includes("Usage windows are not available") &&
+          only.text.includes("Kimi Code plan:"),
+        `${only.isError} ${JSON.stringify(only.data).slice(0, 200)}`,
+      );
+    } finally {
+      kimiOnly.close();
+      await kimiOnly.exited;
+    }
 
     // The renewals that do not succeed: the CLI refuses, or falls into the device-code flow and is stopped.
     for (const [mode, reason, expected] of [
