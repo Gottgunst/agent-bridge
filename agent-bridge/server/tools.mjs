@@ -198,8 +198,16 @@ function storedChoices() {
         if ("effort" in raw && (raw.effort === null || typeof raw.effort === "string")) fields.effort = raw.effort;
         return Object.keys(fields).length ? fields : null;
       };
-      saved.codex = slot(entry.codex) ?? slot({ model: entry.model, effort: entry.effort });
+      saved.codex = slot(entry.codex);
       saved.kimi = slot(entry.kimi);
+      const flat = slot({ model: entry.model, effort: entry.effort });
+      if (flat) {
+        // The flat shape kept one model for the kind's provider, so it moves to that provider's slot. Kimi takes
+        // no effort from the bridge, and a flat effort saved there would be noted on every Kimi job.
+        if (saved.provider === "kimi") {
+          if (flat.model !== undefined) saved.kimi ??= { model: flat.model };
+        } else saved.codex ??= flat;
+      }
       if (saved.provider || saved.codex || saved.kimi) clean[kind] = saved;
     }
     return clean;

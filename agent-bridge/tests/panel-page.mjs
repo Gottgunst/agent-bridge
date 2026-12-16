@@ -269,6 +269,12 @@ try {
     /gpt-6-luna/.test(text(byId(opened, "defaults"))) && byId(opened, "defaults").querySelectorAll('button[data-act="reset"]').length === 1,
     text(byId(opened, "defaults")),
   );
+  // The save answers with its own kind alone; the other two kinds must keep their rows.
+  check(
+    "a save keeps the other kinds on screen",
+    byId(opened, "defaults").querySelectorAll(".kind-block").length === 3 && byId(opened, "defaults").querySelectorAll("select").length === 12,
+    `${byId(opened, "defaults").querySelectorAll("select").length} selects`,
+  );
   click(byId(opened, "defaults").querySelector('button[data-act="reset"]'));
   await waitFor(() => /модель и усилие — из конфига Codex/.test(text(byId(opened, "defaults"))), "the reset row");
   check(

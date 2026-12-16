@@ -924,7 +924,9 @@
             : { kind, provider, [field]: value === "" ? null : value };
       const data = await read("codex_defaults", request);
       if (data.defaults && state.status?.defaults) {
-        state.status.defaults = data.defaults;
+        // The answer carries the saved kind only: its rows are replaced, the other kinds keep theirs.
+        const answered = new Set(data.defaults.map((item) => item.kind));
+        state.status.defaults = [...state.status.defaults.filter((item) => !answered.has(item.kind)), ...data.defaults];
         state.status.routing = data.routing ?? state.status.routing;
       }
       defaultsVersion += 1;

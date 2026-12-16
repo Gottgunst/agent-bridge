@@ -284,6 +284,28 @@ try {
   await call("codex_defaults", { kind: "review", provider: "codex", reset: true });
   const foreignNamed = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], model: "gpt-6.2-sol", wait_ms: 0 });
   check("a foreign model named explicitly is refused", foreignNamed.isError && foreignNamed.text.includes('provider "codex"'));
+  // A flat choice of the days of one provider: its provider becomes the routing, and its model goes to that
+  // provider's slot. The effort does not follow it to Kimi, which takes none from the bridge.
+  writeFileSync(
+    path.join(scratch, "bridge-home", "settings.json"),
+    JSON.stringify({ plan: { provider: "kimi", model: "kimi-code/k3.1-pro", effort: "high" } }),
+  );
+  const legacy = await call("codex_defaults");
+  const legacyKimi = legacy.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "kimi");
+  const legacyCodex = legacy.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
+  check(
+    "an old flat choice of Kimi migrates to the kimi slot and its routing",
+    legacy.data.routing.plan === "kimi" && legacyKimi.model === "kimi-code/k3.1-pro" && legacyKimi.modelSource === "bridge panel" &&
+      legacyKimi.effortSource === "Kimi config" && legacyCodex.modelSource === "Codex config",
+    JSON.stringify({ routing: legacy.data.routing.plan, kimi: legacyKimi, codex: legacyCodex }),
+  );
+  const legacyJob = await call("codex_plan", { objective: "план по старому выбору", cwd: work, wait_ms: 30000 });
+  check(
+    "the migrated kimi slot reaches the job without an effort note",
+    legacyJob.data?.job?.status === "completed" && legacyJob.data.job.provider === "kimi" && (legacyJob.data.job.notes ?? []).length === 0,
+    JSON.stringify({ error: legacyJob.data?.job?.error, notes: legacyJob.data?.job?.notes }),
+  );
+  await call("codex_defaults", { kind: "plan", reset: true });
   const kimiResumed = await call("kimi_plan", { objective: "Уточни план Kimi", cwd: work, thread_id: kimiPlan.data.job.threadId, wait_ms: 30000 });
   check("a kimi follow-up resumes its session", kimiResumed.data?.job?.status === "completed" && kimiResumed.data.job.threadId === kimiPlan.data.job.threadId, kimiResumed.data?.job?.error ?? "");
   const kimiReview = await call("kimi_review", { cwd: repo, scope: "files", paths: ["README.md"], wait_ms: 30000 });
