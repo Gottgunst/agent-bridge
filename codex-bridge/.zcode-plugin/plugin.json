@@ -1,6 +1,6 @@
 {
   "name": "codex-bridge",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Delegate planning, code review and execution to Codex CLI through the existing ChatGPT login, with a panel for plan quota, model defaults and jobs, and subagents that hand work to Codex.",
   "author": {
     "name": "GottGunst"
