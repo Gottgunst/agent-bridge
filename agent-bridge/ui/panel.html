@@ -164,14 +164,25 @@
   .quota-note.is-bad { color: var(--bad); }
   .facts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 10px; color: var(--ink-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 
-  .choice { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 8px; padding: 7px 0; }
+  .choice { display: grid; grid-template-columns: 3em minmax(0, 1fr); gap: 2px 5px; padding: 7px 0; }
   .choice + .choice { border-top: 1px solid var(--line); }
   .choice-kind { color: var(--ink-2); }
-  .choice-value { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
-  .choice-value .select { min-width: 0; padding-inline: 4px; }
-  .choice-value .select[data-field="model"] { flex: 1 1 auto; min-width: 6.5em; }
-  .choice-value .select[data-field="effort"] { flex: 0 1 10em; min-width: 6em; }
-  .choice-value .btn-mini { flex: none; padding-inline: 2px; }
+  .choice > .choice-kind { align-self: center; }
+  /* Give long effort labels room across all rows, keeping 105px for the model when space allows. */
+  #defaults:has([data-field="effort"] option[value="persistent"]:checked) { --effort-space: 88px; }
+  #defaults:has([data-field="effort"] option[value=""]:checked) { --effort-space: 125px; }
+  .choice-value {
+    --control-size: 24px;
+    --gap: 4px;
+    --effort-min: clamp(0px, 100% - var(--control-size) - 2 * var(--gap) - 105px, var(--effort-space, 0px));
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(var(--effort-min), 2fr) var(--control-size);
+    gap: var(--gap);
+    min-width: 0;
+  }
+  .choice-value .select, .choice-value .btn-mini { width: 100%; min-width: 0; height: var(--control-size); }
+  .choice-value .select { padding: 0 4px; }
+  .choice-value .btn-mini { padding: 0; font-size: var(--text-lg); line-height: 1; text-decoration: none; }
   .choice-source { grid-column: 2; color: var(--ink-3); font-size: var(--text-xs); }
   .choice-warn { grid-column: 2; color: var(--warn); font-size: var(--text-xs); }
   .select {
@@ -397,12 +408,11 @@
       chosenByCodex: "модель и усилие выбирает CLI",
       modelDefault: "модель CLI",
       effortDefault: "усилие модели",
-      resetLabel: "сбросить",
       resetTitle: "Вернуть выбор к настройкам плагина",
       saving: "Сохраняю…",
       saveFailed: "Не удалось сохранить: {message}",
       catalogDown: "Список моделей недоступен: {message}",
-      settingsHint: "Выбор сохраняется для плагина и действует во всех сессиях; «сбросить» возвращает управление настройкам плагина (Settings → Plugins → Agent Bridge).",
+      settingsHint: "Выбор сохраняется для плагина и действует во всех сессиях; «×» возвращает управление настройкам плагина (Settings → Plugins → Agent Bridge).",
       jobsTitle: "Задания сессии",
       jobsEmpty: "В этой сессии заданий ещё не было. Попросите агента поручить что-нибудь Codex или Kimi или используйте {commands}.",
       queued: "в очереди",
@@ -498,12 +508,11 @@
       chosenByCodex: "model and effort are chosen by the CLI",
       modelDefault: "the CLI default model",
       effortDefault: "the model's effort",
-      resetLabel: "reset",
       resetTitle: "Hand the choice back to the plugin settings",
       saving: "Saving…",
       saveFailed: "Could not save: {message}",
       catalogDown: "The model list is unavailable: {message}",
-      settingsHint: "A choice is saved for the plugin and applies to every session; “reset” hands control back to the plugin settings (Settings → Plugins → Agent Bridge).",
+      settingsHint: "A choice is saved for the plugin and applies to every session; “×” hands control back to the plugin settings (Settings → Plugins → Agent Bridge).",
       jobsTitle: "Jobs of this session",
       jobsEmpty: "No jobs in this session yet. Ask the agent to delegate something to Codex or Kimi or use {commands}.",
       queued: "queued",
@@ -902,7 +911,7 @@
             options(effortItems, choice.effort ?? "") + "</select>" +
           (overridden
             ? '<button class="btn-mini" type="button" data-act="reset" data-kind="' + kind + '" data-provider="' + provider +
-              '" title="' + esc(t("resetTitle")) + '">' + esc(t("resetLabel")) + "</button>"
+              '" title="' + esc(t("resetTitle")) + '" aria-label="' + esc(t("resetTitle")) + '">×</button>'
             : "") +
           "</span>" +
           '<span class="choice-source">' + esc(source) + "</span>" +

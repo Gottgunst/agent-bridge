@@ -250,6 +250,14 @@ try {
       return Boolean(value) && ["model", "effort"].every((field) => value.querySelector(`select[data-field="${field}"]`));
     }),
   );
+  // The small DOM has no layout engine, so read the tracks from the stylesheet.
+  const choiceStyle = /\.choice-value\s*\{([^}]*)\}/.exec(page)?.[1] ?? "";
+  const tracks = /grid-template-columns:\s*([^;}]+)/.exec(choiceStyle)?.[1].trim() ?? "";
+  check(
+    "the choice grid reserves three columns even without a reset button",
+    /display:\s*grid\s*;/.test(choiceStyle) && /^minmax\(\S+,\s*3fr\)\s+minmax\(\S+,\s*2fr\)\s+\S+$/.test(tracks),
+    choiceStyle,
+  );
   check("the routing toggles start on codex", ["plan", "review", "run"].every((kind) => routeOf(kind, "codex").classList.contains("route-active")));
   check(
     "the plan rows hold both configs' choices",
@@ -313,6 +321,11 @@ try {
     "the saved row names the panel and offers a reset",
     /gpt-6-luna/.test(text(byId(opened, "defaults"))) && byId(opened, "defaults").querySelectorAll('button[data-act="reset"]').length === 1,
     text(byId(opened, "defaults")),
+  );
+  const reset = byId(opened, "defaults").querySelector('button[data-act="reset"][data-kind="plan"][data-provider="codex"]');
+  check(
+    "the reset shows only a cross and uses its tooltip as its accessible name",
+    reset?.textContent === "×" && reset.title.trim() && reset.getAttribute("aria-label") === reset.title,
   );
   // The save answers with its own kind alone; the other two kinds must keep their rows.
   check(
