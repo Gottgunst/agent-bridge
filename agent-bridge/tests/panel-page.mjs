@@ -157,7 +157,7 @@ const asksFor = (opened, id) =>
   calls(opened, "codex_job").filter((message) => message.params.arguments.job_id === id).length;
 // Every part of the first reading has arrived.
 const loaded = (opened) =>
-  ["status", "quota", "defaults", "jobs"].every((id) => !/Загрузка|Loading/.test(text(byId(opened, id))));
+  ["status", "quota", "kimi-quota", "defaults", "jobs"].every((id) => !/Загрузка|Loading/.test(text(byId(opened, id))));
 const resultShown = (opened, id, expected) =>
   Boolean(card(opened, id)?.querySelector("pre.result")) && expected.test(text(card(opened, id).querySelector("pre.result")));
 
@@ -211,6 +211,17 @@ try {
   );
   check("credits", /Кредиты сброса: 2/.test(quota) && /Покупные кредиты: 1\s250/.test(quota), quota);
   check("token statistics", /Токены: сегодня 84\s320 · за 7 дней 278\s136\s312/.test(quota) && /всего 3,4 млрд · рекорд дня 260 млн/.test(quota), quota);
+  // Each agent has a card of its own: nothing of Kimi is in the Codex one, and nothing of Codex in the Kimi one.
+  const kimiQuota = text(byId(opened, "kimi-quota"));
+  const codexCard = byId(opened, "quota").closest("section.card");
+  const kimiCard = byId(opened, "kimi-quota").closest("section.card");
+  check(
+    "each agent's quota is a card of its own",
+    codexCard !== kimiCard && text(codexCard.querySelector(".card-title")) === "Квота Codex" &&
+      text(kimiCard.querySelector(".card-title")) === "Квота Kimi" &&
+      !/kimi/i.test(quota) && !/Неделя|Токены/.test(kimiQuota) && /kimi login/.test(kimiQuota),
+    `${quota.slice(-80)} | ${kimiQuota}`,
+  );
   const rows = byId(opened, "defaults").querySelectorAll(".choice");
   const selectOf = (kind, provider, field) =>
     byId(opened, "defaults")
@@ -400,7 +411,11 @@ try {
   await waitFor(() => document.documentElement.dataset.theme === "dark", "the new theme");
   check("a theme change is followed", document.documentElement.style.values.get("--color-background") === "#1c1c1f");
   await waitFor(() => text(byId(opened, "jobs-title")) === "Jobs of this session", "the new language");
-  check("a language change is followed", document.documentElement.lang === "en" && text(byId(opened, "quota-title")) === "Plan quota" && /5 hours/.test(text(byId(opened, "quota"))));
+  check(
+    "a language change is followed",
+    document.documentElement.lang === "en" && text(byId(opened, "quota-title")) === "Codex quota" &&
+      text(byId(opened, "kimi-quota-title")) === "Kimi quota" && /5 hours/.test(text(byId(opened, "quota"))),
+  );
   check("what was open stays open", resultShown(opened, ids.plan, /^## План/) && /3 commands/.test(text(card(opened, ids.plan))), text(card(opened, ids.plan)));
   opened.notify({ jsonrpc: "2.0", id: "ping-1", method: "ping" });
   await waitFor(() => host.log.some((message) => message.id === "ping-1"), "the ping answer");
@@ -432,11 +447,11 @@ try {
   // The stand has no Kimi login: the quota says so in the panel's words rather than in the bridge's.
   const noKimi = openPage(client);
   pages.push(noKimi);
-  await waitFor(() => /Kimi:/.test(text(byId(noKimi, "quota"))), "the note about the missing Kimi login");
+  await waitFor(() => /вход не выполнен/.test(text(byId(noKimi, "kimi-quota"))), "the note about the missing Kimi login");
   check(
     "the kimi quota says why it is unreadable, in the panel's words",
-    /Kimi: вход не выполнен — выполните kimi login/.test(text(byId(noKimi, "quota"))),
-    text(byId(noKimi, "quota")).slice(-160),
+    /вход не выполнен — выполните kimi login/.test(text(byId(noKimi, "kimi-quota"))),
+    text(byId(noKimi, "kimi-quota")).slice(-160),
   );
   const withKimi = openPage(client, {
     canned: {
@@ -465,19 +480,25 @@ try {
     },
   });
   pages.push(withKimi);
-  await waitFor(() => /Kimi/.test(text(byId(withKimi, "quota"))), "the kimi quota");
-  const kimiText = text(byId(withKimi, "quota"));
+  await waitFor(() => /5 часов/.test(text(byId(withKimi, "kimi-quota"))), "the kimi quota");
+  const kimiText = text(byId(withKimi, "kimi-quota"));
+  const withoutPlan = text(byId(withKimi, "quota"));
   check(
     "the kimi quota is drawn even without a ChatGPT plan",
-    /Квота недоступна/.test(kimiText) && /5 часов Kimi\s*12[.,]5%/.test(kimiText) && /Месяц \(всего\): 40%/.test(kimiText) &&
-      /Месяц \(кодинг\): 22%/.test(kimiText) && /Дополнительный объём: 12/.test(kimiText),
-    kimiText.slice(-240),
+    /Квота недоступна/.test(withoutPlan) && !/Месяц|Дополнительный/.test(withoutPlan) && /^5 часов\s*12[.,]5%/.test(kimiText) &&
+      /Месяц \(всего\): 40%/.test(kimiText) && /Месяц \(кодинг\): 22%/.test(kimiText) && /Дополнительный объём: 12/.test(kimiText),
+    `${withoutPlan.slice(0, 80)} | ${kimiText.slice(-240)}`,
   );
 
   const trouble = openPage(client, { failing: "codex_usage" });
   pages.push(trouble);
   await waitFor(() => loaded(trouble), "the readings of the page with a failing one");
-  check("a failed reading is named, and the rest still shows", /Квота недоступна: Usage windows are not available/.test(text(byId(trouble, "quota"))) && byId(trouble, "jobs").children.length === 4, text(byId(trouble, "jobs")).slice(0, 120));
+  check(
+    "a failed reading is named in both quotas, and the rest still shows",
+    ["quota", "kimi-quota"].every((id) => /Квота недоступна: Usage windows are not available/.test(text(byId(trouble, id)))) &&
+      byId(trouble, "jobs").children.length === 4,
+    text(byId(trouble, "quota")).slice(0, 120),
+  );
 
   const savingPage = openPage(client, { failing: "codex_defaults" });
   pages.push(savingPage);

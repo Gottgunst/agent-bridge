@@ -76,6 +76,7 @@
   }
   .grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
   @container (min-width: 640px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
+  .stack { display: grid; gap: 12px; min-width: 0; }
 
   .card {
     background: var(--surface);
@@ -274,13 +275,22 @@
     <div id="status"></div>
 
     <div class="grid">
-      <section class="card" aria-labelledby="quota-title">
-        <div class="card-head">
-          <h2 class="card-title" id="quota-title"></h2>
-          <span class="faint small" id="quota-plan"></span>
-        </div>
-        <div id="quota"></div>
-      </section>
+      <div class="stack">
+        <section class="card" aria-labelledby="quota-title">
+          <div class="card-head">
+            <h2 class="card-title" id="quota-title"></h2>
+            <span class="faint small" id="quota-plan"></span>
+          </div>
+          <div id="quota"></div>
+        </section>
+
+        <section class="card" aria-labelledby="kimi-quota-title">
+          <div class="card-head">
+            <h2 class="card-title" id="kimi-quota-title"></h2>
+          </div>
+          <div id="kimi-quota"></div>
+        </section>
+      </div>
 
       <section class="card" aria-labelledby="defaults-title">
         <div class="card-head">
@@ -341,7 +351,7 @@
       "kimiReason_no-plan": "у этого входа нет плана Kimi Code",
       "kimiReason_login-failed": "не удалось обновить вход Kimi ({message})",
       kimiMissing: "Kimi Code CLI не найден — npm install -g @moonshot-ai/kimi-code, затем kimi login",
-      quotaTitle: "Квота плана",
+      quotaTitle: "Квота Codex",
       fiveHour: "5 часов",
       weekly: "Неделя",
       fiveHourShort: "5 ч",
@@ -370,6 +380,7 @@
       monthTotal: "Месяц (всего)",
       monthCode: "Месяц (кодинг)",
       extraUsage: "Дополнительный объём: {amount}",
+      kimiQuotaTitle: "Квота Kimi",
       kimiQuotaHint: "данные Kimi Code API",
       model: "модель",
       effort: "усилие",
@@ -441,7 +452,7 @@
       "kimiReason_no-plan": "this login has no Kimi Code plan",
       "kimiReason_login-failed": "the Kimi login could not be renewed ({message})",
       kimiMissing: "Kimi Code CLI was not found — npm install -g @moonshot-ai/kimi-code, then kimi login",
-      quotaTitle: "Plan quota",
+      quotaTitle: "Codex quota",
       fiveHour: "5 hours",
       weekly: "Weekly",
       fiveHourShort: "5 h",
@@ -470,6 +481,7 @@
       monthTotal: "Month (total)",
       monthCode: "Month (coding)",
       extraUsage: "Extra usage left: {amount}",
+      kimiQuotaTitle: "Kimi quota",
       kimiQuotaHint: "from the Kimi Code API",
       model: "model",
       effort: "effort",
@@ -769,6 +781,7 @@
   function renderChrome() {
     $("subtitle").textContent = t("subtitle");
     $("quota-title").textContent = t("quotaTitle");
+    $("kimi-quota-title").textContent = t("kimiQuotaTitle");
     $("defaults-title").textContent = t("defaultsTitle");
     $("footer").textContent = t("footer");
     const refresh = $("refresh");
@@ -944,10 +957,11 @@
     $("quota-plan").textContent = plan && plan.type !== "unknown" ? plan.type : "";
     if (!plan) {
       const message = usage?.error ?? state.errors.usage;
-      // The Kimi reading does not depend on the ChatGPT one, so it shows whatever became of that.
-      $("quota").innerHTML =
-        '<p class="muted" style="margin:0">' + esc(message ? t("quotaUnavailable", { message }) : t("loading")) + "</p>" +
-        kimiBlock(usage?.kimi);
+      const line = '<p class="muted" style="margin:0">' + esc(message ? t("quotaUnavailable", { message }) : t("loading")) + "</p>";
+      $("quota").innerHTML = line;
+      // The Kimi reading does not depend on the ChatGPT one, so its card shows whatever became of that; only when no
+      // reading arrived at all does it take the same line as the ChatGPT card.
+      $("kimi-quota").innerHTML = kimiBlock(usage?.kimi) || line;
       return;
     }
     const windows = plan.windows.map((window) => {
@@ -992,19 +1006,19 @@
     }
     $("quota").innerHTML =
       windows.join("") + notes +
-      (facts.length ? '<div class="facts">' + facts.map((fact) => "<span>" + esc(fact) + "</span>").join("") + "</div>" : "") +
-      kimiBlock(usage.kimi);
+      (facts.length ? '<div class="facts">' + facts.map((fact) => "<span>" + esc(fact) + "</span>").join("") + "</div>" : "");
+    $("kimi-quota").innerHTML = kimiBlock(usage.kimi);
   }
 
-  // The Kimi Code plan, under the ChatGPT one: the same bars for the rolling windows, the monthly caps and
-  // the extra-usage wallet as text. An unavailable reading says why instead of hiding.
+  // The Kimi Code plan, in a card of its own next to the ChatGPT one: the same bars for the rolling windows, the monthly
+  // caps and the extra-usage wallet as text. An unavailable reading says why instead of hiding.
   function kimiBlock(kimi) {
     if (!kimi) return "";
     if (!kimi.available) {
       // The known reasons are said in the panel's words; one it does not know shows the bridge's own text.
       const key = `kimiReason_${kimi.reason}`;
       const why = key in I18N[lang] || key in I18N.en ? t(key, { message: kimi.error, status: kimi.status }) : kimi.error;
-      return '<p class="quota-note">' + esc("Kimi: " + (why ?? t("unavailable"))) + "</p>";
+      return '<p class="quota-note" style="margin:0">' + esc(why ?? t("unavailable")) + "</p>";
     }
     const bars = kimi.windows
       .filter((window) => window.id === "fiveHour" || window.id === "weekly")
@@ -1015,7 +1029,7 @@
         return (
           '<div class="window">' +
           '<div class="window-head"><span>' + esc(t(USAGE_WINDOW_LABELS[window.id] ?? window.id)) +
-          ' <span class="faint small">Kimi</span></span><strong>' + (known ? formatNumber(percent) + "%" : "—") + "</strong></div>" +
+          "</span><strong>" + (known ? formatNumber(percent) + "%" : "—") + "</strong></div>" +
           '<div class="bar" data-level="' + level + '" role="progressbar" aria-label="' + esc(t(window.id)) +
             '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (known ? percent : 0) +
             '"><i style="width:' + (known ? Math.max(0, Math.min(100, percent)) : 0) + '%"></i></div>' +
