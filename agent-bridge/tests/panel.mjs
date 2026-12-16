@@ -151,9 +151,25 @@ try {
   check("the routing provider is saved and reported", !routed.isError && routed.data.routing.review === "kimi" && routed.text.includes("Review: Kimi runs by default"));
   const backToCodex = await call("codex_defaults", { kind: "review", default_provider: "codex" });
   check("the routing provider comes back", backToCodex.data.routing.review === "codex");
+  const kimiSlot = await call("codex_defaults", { kind: "review", provider: "kimi", model: "kimi-code/k3.1-pro" });
+  const legacyRoute = await call("codex_defaults", { kind: "review", provider: "kimi" });
+  const clearedRoute = await call("codex_defaults", { kind: "review", provider: null });
+  check(
+    "the legacy provider-only call changes routing and null clears it without changing the slots",
+    kimiSlot.data?.routing.review === "codex" && legacyRoute.data?.routing.review === "kimi" &&
+      clearedRoute.data?.routing.review === "codex" && kimiRow("review", clearedRoute).model === "kimi-code/k3.1-pro",
+  );
+  const invalidSlot = await call("codex_defaults", { kind: "review", default_provider: "kimi", provider: "kimi", model: "gpt-nope" });
+  const afterInvalidSlot = await call("codex_defaults", { kind: "review" });
+  check("a rejected slot change leaves the routing alone", invalidSlot.isError && afterInvalidSlot.data.routing.review === "codex");
 
   console.log("defaults beat the plugin settings");
-  second = await connect({ env: standInEnvironment(path.join(scratch, "prio"), { AGENT_BRIDGE_PLAN_MODEL: "gpt-6.3-astra", AGENT_BRIDGE_PLAN_EFFORT: "high" }) });
+  const pluginEnvironment = standInEnvironment(path.join(scratch, "prio"), {
+    AGENT_BRIDGE_PLAN_MODEL: "gpt-6.3-astra",
+    AGENT_BRIDGE_PLAN_EFFORT: "high",
+    AGENT_BRIDGE_REVIEW_PROVIDER: "kimi",
+  });
+  second = await connect({ env: pluginEnvironment });
   const fallback = await second.call("codex_defaults");
   const fallbackRow = fallback.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
   check("the plugin settings are the fallback", fallbackRow.model === "gpt-6.3-astra" && fallbackRow.modelSource === "plugin settings" && fallbackRow.effortSource === "plugin settings");
@@ -177,6 +193,19 @@ try {
   const savedEffort = await second.call("codex_defaults", { kind: "plan", provider: "codex", effort: "ultra" });
   const savedEffortRow = savedEffort.data.defaults.find((choice) => choice.kind === "plan" && choice.provider === "codex");
   check("an effort is checked against the model the job would run with", !savedEffort.isError && savedEffortRow.effort === "ultra", savedEffort.text);
+  const pluginSettingsFile = path.join(pluginEnvironment.AGENT_BRIDGE_HOME, "settings.json");
+  const pluginChoices = JSON.parse(readFileSync(pluginSettingsFile, "utf8"));
+  pluginChoices.review = { model: "kimi-code/k3.1-pro", effort: "low" };
+  writeFileSync(pluginSettingsFile, JSON.stringify(pluginChoices));
+  const inheritedKimi = await second.call("codex_defaults", { kind: "review" });
+  const inheritedSlot = kimiRow("review", inheritedKimi);
+  check(
+    "a flat Kimi choice inherits its old routing from the plugin settings",
+    inheritedKimi.data.routing.review === "kimi" && inheritedSlot.model === "kimi-code/k3.1-pro" &&
+      inheritedSlot.modelSource === "bridge panel" && inheritedSlot.effortSource === "Kimi config" &&
+      codexRow("review", inheritedKimi).modelSource === "Codex config",
+    inheritedKimi.text,
+  );
 
   console.log("jobs");
   const work = mkdtempSync(path.join(scratch, "work-"));

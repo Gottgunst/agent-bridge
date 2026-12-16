@@ -176,8 +176,7 @@ function defaultsFor(kind) {
 }
 
 // The choices saved from the session panel live in a file of their own, so that codex_defaults can change them
-// without the ZCode settings screen. A saved field beats the plugin setting. Entries written before the slots
-// existed were flat {model, effort}: they migrate to the codex slot.
+// without the ZCode settings screen. A saved field beats the plugin setting.
 const BRIDGE_HOME = (process.env.AGENT_BRIDGE_HOME ?? "").trim() || path.join(os.homedir(), ".agent-bridge");
 const SETTINGS_FILE = path.join(BRIDGE_HOME, "settings.json");
 
@@ -202,9 +201,9 @@ function storedChoices() {
       saved.kimi = slot(entry.kimi);
       const flat = slot({ model: entry.model, effort: entry.effort });
       if (flat) {
-        // The flat shape kept one model for the kind's provider, so it moves to that provider's slot. Kimi takes
-        // no effort from the bridge, and a flat effort saved there would be noted on every Kimi job.
-        if (saved.provider === "kimi") {
+        // The old shape could inherit its provider from the plugin settings without storing it in the file.
+        const provider = saved.provider ?? envDefaults(kind).provider ?? "codex";
+        if (provider === "kimi") {
           if (flat.model !== undefined) saved.kimi ??= { model: flat.model };
         } else saved.codex ??= flat;
       }
@@ -1597,16 +1596,17 @@ const TOOLS = [
       "kimi — with its own model and effort, plus one routing provider that a kind uses when the call names none. " +
       "Without arguments everything is reported; with kind, the kind. Save a slot with kind + provider and a model " +
       "and/or effort (checked against that provider's list; null lets the CLI pick); set the routing with " +
-      "default_provider. reset: true with provider drops that slot, without it the whole kind. The session panel " +
+      "default_provider. A legacy call with kind and provider alone also sets routing; provider: null clears it. " +
+      "reset: true with provider drops that slot, without it the whole kind. The session panel " +
       "saves its dropdowns here, and a saved choice survives sessions and beats the plugin settings.",
     inputSchema: {
       type: "object",
       properties: {
         kind: { type: "string", enum: KINDS, description: "Which task kind: plan, review or run." },
         provider: {
-          type: "string",
-          enum: PROVIDERS,
-          description: 'Whose slot to change: "codex" or "kimi". Required with model, effort and reset.',
+          type: ["string", "null"],
+          enum: [...PROVIDERS, null],
+          description: 'Slot for model, effort or a slot reset. Used alone with kind, it sets routing or clears it with null.',
         },
         model: { type: ["string", "null"], description: "Model id to save for this slot, or null to let the CLI pick." },
         effort: {
@@ -2010,16 +2010,19 @@ let defaultsQueue = Promise.resolve();
 async function settleDefaults(args) {
   const kinds = args.kind === undefined ? KINDS : [choice(args, "kind", KINDS, { required: true })];
   const reset = boolean(args, "reset") ?? false;
-  const askedProvider = choice(args, "provider", PROVIDERS);
+  const askedProvider = args.provider === null ? null : choice(args, "provider", PROVIDERS, { required: args.provider !== undefined });
   const askedModel = args.model === undefined ? undefined : args.model === null ? null : text(args, "model", { required: true });
   const askedEffort =
     args.effort === undefined ? undefined : args.effort === null ? null : choice(args, "effort", EFFORTS, { required: true });
-  const askedRouting =
-    args.default_provider === undefined ? undefined : choice(args, "default_provider", PROVIDERS, { required: true });
-  if (reset && (askedModel !== undefined || askedEffort !== undefined || askedRouting !== undefined)) {
+  const slotChanging = askedModel !== undefined || askedEffort !== undefined;
+  const legacyRouting = !reset && !slotChanging && args.default_provider === undefined;
+  const askedRouting = legacyRouting ? askedProvider : choice(args, "default_provider", PROVIDERS, { required: args.default_provider !== undefined });
+  if (reset && (slotChanging || askedRouting !== undefined)) {
     throw new ToolError('Use either "reset" or "model"/"effort"/"default_provider", not both; "provider" picks the slot reset drops.');
   }
-  const slotChanging = askedProvider !== undefined || askedModel !== undefined || askedEffort !== undefined;
+  if (askedProvider === null && !legacyRouting) {
+    throw new ToolError('Use "provider": null with "kind" alone to clear its routing provider.');
+  }
   const changing = reset || slotChanging || askedRouting !== undefined;
   if (changing && args.kind === undefined) {
     throw new ToolError('To change or reset a choice, name the "kind" it belongs to.');
@@ -2028,28 +2031,22 @@ async function settleDefaults(args) {
     throw new ToolError('Name the "provider" whose slot the model or effort belongs to: "codex" or "kimi".');
   }
 
-  let warnings = [];
+  const warnings = [];
   if (changing) {
     const kind = kinds[0];
-    if (reset) {
-      const without = storedChoices();
-      if (askedProvider) delete without[kind]?.[askedProvider];
-      else delete without[kind];
-      saveStoredChoices(without);
+    const all = storedChoices();
+    if (reset && !askedProvider) {
+      delete all[kind];
     } else {
-      if (askedRouting !== undefined) {
-        // The routing provider is what a kind runs with when the call names none.
-        const all = storedChoices();
-        all[kind] = { ...all[kind], provider: askedRouting };
-        saveStoredChoices(all);
-      }
-      if (slotChanging) {
+      const entry = all[kind] ?? {};
+      if (reset) {
+        delete entry[askedProvider];
+      } else if (slotChanging) {
         // The values must hold water before they are saved, the way settleChoice checks them before a job.
         const provider = askedProvider;
         const { models } = await providerCatalog(provider);
         const selectable = models?.filter((entry) => !entry.hidden) ?? null;
-        const all = storedChoices();
-        const slot = { ...all[kind]?.[provider] };
+        const slot = { ...entry[provider] };
         if (askedModel !== undefined) slot.model = askedModel;
         if (askedEffort !== undefined) slot.effort = askedEffort;
         if (slot.model && selectable && !selectable.some((entry) => entry.id === slot.model)) {
@@ -2088,14 +2085,14 @@ async function settleDefaults(args) {
         if (!selectable && (slot.model || slot.effort)) {
           warnings.push("the model list is unavailable, so the values are saved unchecked");
         }
-        const entry = all[kind] ?? {};
-        entry[provider] = Object.keys(slot).length ? slot : undefined;
-        if (entry[provider] === undefined) delete entry[provider];
-        if (Object.keys(entry).length) all[kind] = entry;
-        else delete all[kind];
-        saveStoredChoices(all);
+        entry[provider] = slot;
       }
+      if (askedRouting === null) delete entry.provider;
+      else if (askedRouting !== undefined) entry.provider = askedRouting;
+      if (Object.keys(entry).length) all[kind] = entry;
+      else delete all[kind];
     }
+    saveStoredChoices(all);
   }
 
   const { models, error } = await currentCatalog();
@@ -2110,7 +2107,7 @@ async function settleDefaults(args) {
           ? `the saved ${PROVIDER_LABELS[askedProvider]} choice for ${KIND_LABELS[kinds[0]]}`
           : `the saved choice for ${KIND_LABELS[kinds[0]]}`
         : `the ${PROVIDER_LABELS[askedProvider]} choice for ${KIND_LABELS[kinds[0]]}`;
-    lines.push(`${reset ? "Dropped" : askedRouting !== undefined && !slotChanging ? "Set" : "Saved"} ${target}.`);
+    lines.push(`${reset || askedRouting === null ? "Dropped" : askedRouting !== undefined && !slotChanging ? "Set" : "Saved"} ${target}.`);
     if (warnings.length) lines.push(`Warning: ${warnings.join("; ")}.`);
   }
   lines.push(...describeDefaults(reported, routing));
