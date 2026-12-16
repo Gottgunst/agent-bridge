@@ -14,9 +14,9 @@ A [ZCode](https://zcode.ai) plugin that delegates planning, code review, executi
 - **Eight subagents** — `codex-reviewer`, `codex-planner`, `codex-runner`, `codex-fixer` and their `kimi-*` twins run long work in the background and return a finished report; the reviewer checks every finding against the code.
 - **Quota-free summaries** — `codex_status`, `codex_usage` and `codex_defaults` read Codex through `app-server` and never spend plan windows. `codex_usage` shows the ChatGPT windows, then reads the Kimi Code plan through its API — its windows, monthly caps and extra usage; the panel draws the Codex quota and the Kimi quota as two separate blocks — the Kimi one also when the ChatGPT plan cannot be read — and names the reason when a quota is unavailable.
 
-![The Agent Bridge panel in ZCode: plan quota, model defaults, session jobs](docs/screenshots/panel.png)
+![The Agent Bridge panel in ZCode: the state of both agents, the Codex and Kimi quotas, model and effort defaults, session jobs](docs/screenshots/panel.png)
 
-*The panel as it was in 0.12. Since 0.13 every kind of work has a Kimi row of its own, the Kimi quota shows under the ChatGPT one, and the commands in the empty job list copy on click.*
+*The panel as of 0.13.2: a status strip per agent, the quotas of both plans, the table of models and efforts with a Codex and a Kimi row for every kind of work, and the jobs of the session.*
 
 ## Install
 
