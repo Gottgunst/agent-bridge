@@ -12,6 +12,7 @@ import {
   kimiDefaults,
   kimiEnvironment,
   kimiModelCatalog,
+  kimiModelTables,
   kimiSessionDirectory,
   kimiStatus,
   kimiUsage,
@@ -225,17 +226,23 @@ function saveStoredChoices(choices) {
 // One reading per provider, kept for CATALOG_TTL_MS: the Codex list comes from app-server, the Kimi list from
 // its CLI. A failure is remembered as long as a success, so a CLI that is down cannot slow down every call.
 const CATALOG_READERS = { codex: async () => modelCatalog(await resolveCodex()), kimi: kimiModelCatalog };
+// What tells a kept reading from an outdated one before its time is up. The Kimi list is the model tables of
+// the CLI's config, which its TUI rewrites while the bridge runs when the plan offers a model they lack: kept,
+// such a list leaves the model out of the panel and has it refused.
+const CATALOG_STAMPS = { codex: async () => null, kimi: kimiModelTables };
 const catalogs = { codex: { at: 0, models: null, error: null }, kimi: { at: 0, models: null, error: null } };
 
 /**
  * The model list a provider validates names against. Its models are null when the list could not be read,
- * and its error then says why.
+ * and its error then says why. `fresh` reads again while the kept reading is still current.
  */
-function providerCatalog(provider) {
-  const cached = catalogs[provider];
-  if (cached.pending) return cached.pending;
-  if (Date.now() - cached.at < CATALOG_TTL_MS) return Promise.resolve(cached);
-  cached.pending = (async () => {
+async function providerCatalog(provider, { fresh = false } = {}) {
+  const kept = catalogs[provider];
+  if (kept.pending) return kept.pending;
+  if (!fresh && Date.now() - kept.at < CATALOG_TTL_MS && kept.stamp === (await CATALOG_STAMPS[provider]())) return catalogs[provider];
+  kept.pending = (async () => {
+    // Taken before the list: a config rewritten while the list is read differs from it at the next call.
+    const stamp = await CATALOG_STAMPS[provider]();
     let models = null;
     let error = null;
     try {
@@ -243,11 +250,29 @@ function providerCatalog(provider) {
     } catch (failure) {
       error = failure.message;
     }
-    const reading = { at: Date.now(), models, error };
+    if (fresh && models === null && kept.models) {
+      // An older list is better than none, so a reading asked for by an id it lacks leaves it in place when it
+      // fails, its own time still running. The settled promise is left out: it would pass for a reading in flight.
+      const { pending, ...older } = kept;
+      catalogs[provider] = older;
+      return older;
+    }
+    const reading = { at: Date.now(), models, error, stamp };
     catalogs[provider] = reading;
     return reading;
   })();
-  return cached.pending;
+  return kept.pending;
+}
+
+/**
+ * The reading a call that names a model checks it against: the kept one while its list knows the id, else one
+ * read again. A list can be behind a CLI for a reason its stamp does not see, and a refusal is where that does
+ * harm. A fresh reading that succeeds replaces the kept one, so the status and the panel follow it.
+ */
+async function catalogKnowing(provider, model) {
+  const kept = await providerCatalog(provider);
+  if (!model || !kept.models || kept.models.some((entry) => entry.id === model)) return kept;
+  return providerCatalog(provider, { fresh: true });
 }
 
 /** The readings of both providers, for the calls that report every slot. */
@@ -309,7 +334,7 @@ async function settleChoice(kind, args, threadId) {
     );
     return { provider, model, effort, notes, environment };
   }
-  const { models } = await providerCatalog(provider);
+  const { models } = await catalogKnowing(provider, model);
   // A slot holds its own provider's models. Without a list, a foreign-looking saved id (a hand-edited file,
   // mostly) is dropped with a note; with one, an id the list does not know is refused whatever it looks like.
   // An explicitly named foreign model stays a refusal either way — that is the caller's mistake.
@@ -2099,11 +2124,11 @@ async function settleDefaults(args) {
       } else if (slotChanging) {
         // The values must hold water before they are saved, the way settleChoice checks them before a job.
         const provider = askedProvider;
-        const { models } = await providerCatalog(provider);
-        const selectable = models?.filter((entry) => !entry.hidden) ?? null;
         const slot = { ...entry[provider] };
         if (askedModel !== undefined) slot.model = askedModel;
         if (askedEffort !== undefined) slot.effort = askedEffort;
+        const { models } = await catalogKnowing(provider, slot.model);
+        const selectable = models?.filter((entry) => !entry.hidden) ?? null;
         const listed = models?.find((item) => item.id === slot.model);
         if (slot.model && selectable && (!listed || listed.hidden)) {
           throw new ToolError(

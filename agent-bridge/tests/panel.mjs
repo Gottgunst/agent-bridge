@@ -419,6 +419,98 @@ try {
   check("a model only the CLI's list knows can be saved", !listedOnly.isError, listedOnly.text);
   await call("codex_defaults", { kind: "review", provider: "kimi", reset: true });
 
+  console.log("kimi models the CLI gains while the bridge runs");
+  // The TUI writes a model the plan has just started to offer into the config while the bridge runs. The list
+  // is the CLI's, read from those tables, so the next status reads it again and the panel gets the model. A list
+  // can be behind for a reason the config does not show as well: a model is read for once more before a refusal.
+  const gainedFile = path.join(scratch, "gained-catalog.json");
+  // What the CLI comes to offer while the bridge runs: the picker name is what the status shows.
+  const gainedNames = { "k3.2-flash": "K3.2 Flash", "k3.3-next": "K3.3 Next", "k3.4-late": "K3.4 Late" };
+  const offer = (...aliases) =>
+    writeFileSync(
+      gainedFile,
+      JSON.stringify(
+        Object.fromEntries(
+          aliases.map((alias) => [
+            `kimi-code/${alias}`,
+            { provider: "managed:kimi-code", model: alias, displayName: gainedNames[alias], supportEfforts: ["low", "high", "max"] },
+          ]),
+        ),
+      ),
+    );
+  const gainedFail = path.join(scratch, "gained-catalog-fail");
+  const gainedStand = standInEnvironment(path.join(scratch, "gained-kimi"), {
+    FAKE_KIMI_CATALOG: gainedFile,
+    FAKE_KIMI_CATALOG_FAIL: gainedFail,
+  });
+  const growing = await connect({ env: gainedStand });
+  extraBridges.push(growing);
+  const gainedLog = path.join(gainedStand.FAKE_KIMI_HOME, "provider-list.log");
+  const listReads = () => readFileSync(gainedLog, "utf8").trim().split("\n").length;
+  const gainedConfigFile = path.join(gainedStand.KIMI_CODE_HOME, "config.toml");
+  const kimiModelsOf = (reading) => reading.data?.providers?.kimi?.models ?? [];
+  await growing.call("codex_status");
+  const beforeGain = listReads();
+  offer("k3.2-flash");
+  writeFileSync(
+    gainedConfigFile,
+    `${readFileSync(gainedConfigFile, "utf8")}\n[models."kimi-code/k3.2-flash"]\nprovider = "managed:kimi-code"\nmodel = "k3.2-flash"\ndisplay_name = "K3.2 Flash"\n`,
+  );
+  const gainStatus = await growing.call("codex_status");
+  check(
+    "a model the CLI wrote into its config is in the next status",
+    listReads() === beforeGain + 1 && kimiModelsOf(gainStatus).find((model) => model.id === "kimi-code/k3.2-flash")?.displayName === "K3.2 Flash" &&
+      gainStatus.text.includes("- kimi-code/k3.2-flash — K3.2 Flash."),
+    `${JSON.stringify(kimiModelsOf(gainStatus).map((model) => model.id))} | reads ${beforeGain} → ${listReads()} | ${gainStatus.text.slice(-300)}`,
+  );
+  const keptGain = await growing.call("codex_status");
+  check(
+    "a config that stays as it is keeps the list",
+    listReads() === beforeGain + 1 && kimiModelsOf(keptGain).length === kimiModelsOf(gainStatus).length,
+    `reads ${beforeGain + 1} → ${listReads()}`,
+  );
+  // The next models reach the CLI's list without a change of the config: what the kept list lacks is read
+  // again before it is refused — when it is saved, and when a job names it.
+  offer("k3.2-flash", "k3.3-next");
+  const savedLate = await growing.call("codex_defaults", { kind: "review", provider: "kimi", model: "kimi-code/k3.3-next" });
+  const afterSave = listReads();
+  check(
+    "a model gained since the list was read is saved after one more reading",
+    !savedLate.isError && afterSave === beforeGain + 2,
+    `${savedLate.text.slice(0, 300)} | reads ${beforeGain + 1} → ${afterSave}`,
+  );
+  offer("k3.2-flash", "k3.3-next", "k3.4-late");
+  const namedLate = await growing.call("kimi_plan", { objective: "модель из свежего списка", cwd: work, model: "kimi-code/k3.4-late", wait_ms: 30000 });
+  const lateRun = readFileSync(path.join(gainedStand.FAKE_KIMI_HOME, "runs.log"), "utf8").trim().split("\n").at(-1);
+  check(
+    "a job naming a model gained since the list was read runs on it",
+    namedLate.data?.job?.status === "completed" && namedLate.data.job.provider === "kimi" &&
+      listReads() === afterSave + 1 && lateRun.startsWith("kimi-code/k3.4-late "),
+    `${JSON.stringify({ status: namedLate.data?.job?.status, error: namedLate.data?.job?.error, run: lateRun })} | reads ${afterSave} → ${listReads()}`,
+  );
+  const stillUnknown = await growing.call("kimi_plan", { objective: "не туда", cwd: work, model: "kimi-code/no-such-alias", wait_ms: 0 });
+  check(
+    "a model no reading knows is refused with the fresh list",
+    stillUnknown.isError && stillUnknown.text.includes('has the model "kimi-code/no-such-alias", which is not available to Kimi.') &&
+      stillUnknown.text.includes("kimi-code/k3.4-late") && listReads() === afterSave + 2,
+    stillUnknown.text,
+  );
+  const knownSaved = await growing.call("codex_defaults", { kind: "plan", provider: "kimi", model: "kimi-code/k3.1-pro" });
+  check("a model the kept list knows costs no reading", !knownSaved.isError && listReads() === afterSave + 2, knownSaved.text);
+  // A CLI that fails the fresh reading leaves the kept list in place: an older list is better than none.
+  writeFileSync(gainedFail, "");
+  const refusedKept = await growing.call("kimi_plan", { objective: "не туда", cwd: work, model: "kimi-code/k3.5-unseen", wait_ms: 0 });
+  rmSync(gainedFail);
+  const afterFailure = listReads();
+  const keptStatus = await growing.call("codex_status");
+  check(
+    "a failed fresh reading leaves the kept list in place",
+    refusedKept.isError && refusedKept.text.includes('has the model "kimi-code/k3.5-unseen", which is not available to Kimi.') &&
+      afterFailure === afterSave + 3 && keptStatus.data?.providers?.kimi?.catalogError === null &&
+      kimiModelsOf(keptStatus).some((model) => model.id === "kimi-code/k3.4-late") && listReads() === afterFailure,
+    `${refusedKept.text} | reads ${afterSave + 2} → ${afterFailure} → ${listReads()} | ${JSON.stringify(keptStatus.data?.providers?.kimi?.catalogError)}`,
+  );
+
   console.log("kimi models the CLI cannot list");
   // A Kimi CLI too old for `provider list` leaves the bridge without a list. A named model then passes unchecked
   // and the status says so, the way it does when the Codex list cannot be read.

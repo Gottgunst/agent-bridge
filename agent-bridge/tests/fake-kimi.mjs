@@ -130,6 +130,12 @@ async function standIn(argv) {
       process.exitCode = 1;
       return;
     }
+    // FAKE_KIMI_CATALOG_FAIL names a file whose presence fails the reading, the way a CLI that is down does.
+    if (process.env.FAKE_KIMI_CATALOG_FAIL && existsSync(process.env.FAKE_KIMI_CATALOG_FAIL)) {
+      err("error: the config could not be read");
+      process.exitCode = 1;
+      return;
+    }
     if (!argv.includes("--json")) {
       err("kimi fake: only provider list --json is implemented.");
       process.exitCode = 1;
@@ -139,8 +145,12 @@ async function standIn(argv) {
       out("kimi fake: invalid catalog output");
       return;
     }
-    // A revoked Kimi login leaves the CLI its config but not a single model.
-    out(JSON.stringify({ providers: {}, models: process.env.FAKE_KIMI_NO_MODELS ? {} : CATALOG }, null, 2));
+    // A revoked Kimi login leaves the CLI its config but not a single model. FAKE_KIMI_CATALOG names a file with
+    // models to add to the answer, so a test can offer new ones while the bridge runs, as the TUI does to the config.
+    const added = process.env.FAKE_KIMI_CATALOG && existsSync(process.env.FAKE_KIMI_CATALOG)
+      ? JSON.parse(readFileSync(process.env.FAKE_KIMI_CATALOG, "utf8"))
+      : {};
+    out(JSON.stringify({ providers: {}, models: process.env.FAKE_KIMI_NO_MODELS ? {} : { ...CATALOG, ...added } }, null, 2));
     return;
   }
 

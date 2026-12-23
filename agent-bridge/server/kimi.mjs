@@ -183,6 +183,20 @@ function listedModels(stdout) {
   return table;
 }
 
+/**
+ * What changes when the CLI's list of models does: the model tables of its config, as text. `provider list`
+ * reads them, so a reading of the list holds as long as this is what it was. The rest of the config — the
+ * default model, the effort — changes more often and leaves the list as it is. Null when the config is unreadable.
+ */
+export async function kimiModelTables(environment = process.env) {
+  try {
+    const contents = await readFile(path.join(kimiHome(environment), "config.toml"), "utf8");
+    return contents.split(/(?=^\s*\[)/m).filter((section) => /^\s*\[models\./.test(section)).join("");
+  } catch {
+    return null;
+  }
+}
+
 /** The model and thinking effort set in the Kimi config, when they are set there at all. */
 export async function kimiDefaults(environment = process.env) {
   const file = path.join(kimiHome(environment), "config.toml");
